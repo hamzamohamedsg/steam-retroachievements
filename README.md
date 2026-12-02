@@ -2,7 +2,7 @@
   <img src="docs/icon.png" width="96" height="96" alt="Steam RetroAchievements Icon">
   <h1 align="center">Steam RetroAchievements</h1>
   <p align="center">
-    <strong>Your RetroAchievements inside Steam, looking just like a Steam game's achievements.</strong>
+    <strong>Your RetroAchievements inside Steam: achievements, leaderboards and more, drawn like they belong there.</strong>
   </p>
   <p align="center">
     <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/hamzamohamedsg/steam-retroachievements?label=Download&color=1a9fff" alt="Download the latest release"></a>
@@ -17,12 +17,12 @@
 ---
 
 <p align="center">
-  <img src="docs/screenshots/rom-page.png" alt="A ROM's page in Steam's library: the activity feed on the left, RetroAchievements progress on the right">
+  <img src="docs/screenshots/rom-page.png" alt="A ROM's page in Steam's library: the activity feed on the left, RetroAchievements progress and leaderboards on the right">
 </p>
 
 You play your retro games through Steam, but their achievements live on a website. Steam shows a dashed box saying it knows nothing about the game.
 
-**Steam RetroAchievements** fills that page in: your progress, your unlocks, the game's details and its full achievements list, drawn with Steam's own styles, in the desktop library and in Big Picture mode.
+**Steam RetroAchievements** fills that page in: your progress, your unlocks, the game's leaderboards and your rank on them, the game's details and its full achievements list, and a way to add your ROMs to Steam with artwork. It's all drawn with Steam's own styles, in the desktop library, in Big Picture mode and in Game Mode on Steam Deck.
 
 | Big Picture: Your Stuff | Big Picture: Activity |
 |---|---|
@@ -30,7 +30,7 @@ You play your retro games through Steam, but their achievements live on a websit
 
 | Achievements page | Add Games |
 |---|---|
-| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing ROMs found in ~/ROMs](docs/screenshots/add-games.png) |
+| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing the ROM folders and the games found in them](docs/screenshots/add-games.png) |
 
 | In-game menu: Achievements | In-game menu: Subsets |
 |---|---|
