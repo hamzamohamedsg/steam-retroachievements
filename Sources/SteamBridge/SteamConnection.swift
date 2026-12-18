@@ -41,6 +41,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     private var nextId = 1
     private var pending: [Int: CheckedContinuation<JSONBox, Error>] = [:]
     private var poller: Task<Void, Never>?
+    private var reinject: Task<Void, Never>?
     /// When this app first saw Steam running: the launch time where the OS doesn't report one.
     private var steamSeen: Date?
 
@@ -199,7 +200,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
             receiveLoop(ws)
             _ = try await call("Runtime.enable", [:])
             _ = try await call("Runtime.addBinding", ["name": "__sra_send"])
-            _ = try await evaluate(script())
+            try await inject()
             state = .connected
         } catch {
             onError?("inject failed: \(error)")
@@ -207,7 +208,17 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         }
     }
 
+    private func inject() async throws {
+        // Steam still starting: the connection tries again. Checked once, so the script can't find the stores that the module search just missed.
+        guard let bundle = try await evaluate("window.webpackChunksteamui ? 'webpack' : window.appStore ? 'vite' : null") as? String else {
+            throw SteamError.evaluation("Steam is still starting")
+        }
+        if bundle == "vite" { await exposeModules() }
+        _ = try await evaluate(script())
+    }
+
     private func disconnect() {
+        reinject?.cancel()
         socket?.close()
         socket = nil
         for (_, c) in pending { c.resume(throwing: SteamError.notConnected) }
@@ -216,7 +227,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         tick()
     }
 
-    private func call(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+    func call(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         guard let socket else { throw SteamError.notConnected }
         let id = nextId
         nextId += 1
@@ -265,9 +276,13 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         } else if msg["method"] as? String == "Runtime.executionContextsCleared" {
             // SharedJSContext reloaded (e.g. Steam's web helper restarted): re-inject once its globals are back,
             // or reconnect from scratch so the next tick retries.
-            Task {
+            reinject?.cancel()
+            reinject = Task {
                 try? await Task.sleep(for: .seconds(2))
-                do { _ = try await self.evaluate(self.script()) } catch {
+                guard !Task.isCancelled else { return }
+                do { try await self.inject() } catch {
+                    // A newer reload or a lost connection already took over.
+                    guard !Task.isCancelled else { return }
                     self.onError?("re-inject failed: \(error)")
                     self.disconnect()
                 }
