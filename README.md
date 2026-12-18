@@ -17,7 +17,7 @@
 ---
 
 <p align="center">
-  <img src="docs/screenshots/rom-page.png" alt="A ROM's page in Steam's library: the activity feed on the left, RetroAchievements progress and leaderboards on the right">
+  <img src="docs/screenshots/rom-page.png" alt="A ROM's page in Steam's library: the activity feed on the left, RetroAchievements progress on the right">
 </p>
 
 You play your retro games through Steam, but their achievements live on a website. Steam shows a dashed box saying it knows nothing about the game.
