@@ -34,6 +34,42 @@
 
   // ---------------------------------------------------------------- Steam lookups (docs/steam-internals.md)
   const SHORTCUT = 1073741824;
+  // Steam's bundle was webpack until client 1797451042 (2026-12-16) and is Vite since (docs/steam-internals.md Q21). Vite keeps no
+  // readable class names, so the ones used here are listed: one object per Steam stylesheet, like webpack's class-map modules.
+  // The hashes rarely change (15 of 12,989 between the November beta and this release); one that does leaves its part unstyled or missing.
+  const VITE_CLASSES = [
+    { AchievementIconWrapper: "Ii1w0bG4Pcc-", Icon: "CpZizjFgqhQ-" },
+    { ActivityFeedContainer: "zt9a8XZk-Pw-", InnerContainer: "riCKCQMfuLI-", Rollup: "DZe7GzEXXpM-", FetchMoreContainer: "Q-Dm9chvlNI-" },
+    { AppActivityDay: "BGEtRLmyj4E-", EventHeadline: "D9hIaX3EcCo-", ActivityAchievementUnlocked: "ZGwXZgwwKa8-", ActorName: "HPTSN1L5dx0-", AppActivityDate: "l03g-bF3byg-", Event: "gD19oc1L2Rg-", NoCommentSupport: "LLuDVFgMSxo-", EventActorAvatar: "kIzUFDxii7Q-", EventBody: "jxUdB556VLE-", PrimaryAchievement: "Gx7eqwMln4w-", Rule: "Hs72YL4Rnhk-", SpanEvent: "mq1PO1PVTQs-" },
+    { AppDetailsButton: "d3J8HVSgp8Y-", BottomRight: "X7iFWcf0VTY-" },
+    { AppDetailsHover: "RY34pSt4Lzg-", BlurContainer: "MEcSBs6iwvw-", Background: "_3hffuT4F3zE-" },
+    { AppDetailsSectionContainer: "EbDIB4Z1fD4-", AppDetailsSectionHasLabel: "UYn9R04LdYY-", RightColumnSection: "zWuReAvfrRg-", AppDetailsSection: "pPDrGEY0Zu4-", Body: "_7Ul8rpgfZss-", Highlight: "xHIANR30EtQ-" },
+    { AppGameInfoContainer: "_4kRDxEI2EMY-", AppDetailsCollapsed: "ZJZjiTV1czE-", AppDetailsExpanded: "s7FS9n7C6Ds-", Glassy: "QdqXo1PG9fk-" },
+    { AssociationList: "ZAmWxH6K-8w-", GameDescription: "xftA50eui60-", Portrait: "l7lg4qCRHE8-", Association: "TTOn0ilVJjs-", Container: "_1Xf7shL-iHY-", Description: "bmnzKJIt-5g-", SectionContainer: "hl0d3nd8kys-", InnerContainer: "cqJul5CqzuU-", Label: "bfggE5BTP3Y-", Name: "-Y4PrnXqt4U-", BoxArt: "W9n6qGCoZlE-", Stats: "jzBHd10XbDk-" },
+    { BasicContextMenuModal: "_8DByIe8Ea8E-", BasicContextMenuContainer: "MTKb4J7AMgY-", contextMenuItem: "O19fZ13-A5w-", contextMenuContents: "OFr-eEHnljA-", Focused: "I9gEZvVo2Eg-" },
+    { BoxCarousel: "l7OvWzL4elc-", BoxCarouselContents: "_2GDwall-nk8-", ListElement: "_7-wn8gjolkM-" },
+    { CompletedCallout: "yTWFde4NmVw-", Unlocked: "tfw018uk03s-", Dimmed: "i15sc-RqjpY-" },
+    { Flex: "PmISXgz3FoQ-", Direction: "Bj8vGJI7AGo-", Gap: "oln6i1TGpO0-", Align: "rC6xro2ZWbk-", Justify: "_2AVS3LuARvU-" },
+    { FocusRingRoot: "_-5HDHEcJvzI-", FocusRing: "bXqaBMkoZYQ-" },
+    { GameStatsSection: "DX26wbzR1iU-", MiniAchievements: "HKa8vVMXnTk-", AchievementProgressRow: "gTxtccuW20w-", AppButtonsContainer: "gEMzlQsynR0-", Container: "Aq5NYlWgszU-", FavoriteButton: "_5cKft2zKqVk-", InPage: "xs-pwV5Sklo-", MenuActive: "sCtpdj7UagM-", MenuButton: "_9bDYflwE-1c-", DotDotDot: "nGfNdi7nHMw-" },
+    { GamepadTabbedPage: "zlF-Nsad4p4-", TabRow: "JeCIcIztz4Q-", TabTitle: "V5JAbE91lds-", Tab: "ClGEWqq4TSI-", Selected: "PCyR5hQQwH4-" },
+    { GreyBackground: "dm2610l2nmE-", Visibility: "dinkfHEjtCU-", Visible: "lscFlVVPwOY-", Container: "pkvzFzigwfA-", Image: "K8IaOsBnrKc-" },
+    { Grid: "DpD67dmxucQ-", Columns: "_5Hx3QdjAWRs-", Areas: "MeE0fNNPy-8-", Rows: "n7tV1f0-oi8-", Gap: "Ptd-YqbMTf8-" },
+    { GroupAchievementRibbon: "ogwnbVkVNpc-", CompletionAward: "DCmcOlBUfIY-", CompletionAwardStack: "lZEi3h4e520-", Stacked: "TktgU7I-jzo-" },
+    { HoverPositionOuter: "_4XPgNWVf7Kk-", HoverPosition: "j-9OlMX1FS8-", Ready: "LOM2GWvX6DQ-" },
+    { OfflineButton: "rR04UpTVfEE-", InnerContainer: "BiZn5hBULZE-", Body: "Mt-q5bmB8q4-" },
+    { RightAchievementSection: "_7mJocCW7zqE-", UnachievedSection: "H8XUB95CsZU-", Achieved: "lYnYQQRYlyI-", Featured: "WDeStG3BNfE-", AchievementCarouselItem: "lmIWrepvPEk-", AchievementHoverContainer: "hQnSW7-N0T8-", AchivementCarouselItemDetails: "tzYgvkkhCME-", BodyStopJiggle: "_0WhePv2va7M-", BasicAppDetailsAchievementsSectionBody: "n7T8cpnvjBE-", Desc: "ZwALGlXkFIw-", Description: "z5xp6jmsVUo-", Detailed: "Eourr3W9m3g-", HighlightDiv: "z6sl2O9fNqw-", Hover: "F2-xTj7wG-g-", Icon: "aRYsvwVJVEc-", CarouselIcon: "ILLA4DXJCjk-", Prioritized: "z-42BSwKNwo-", Label: "mMpcOlH36Rc-", LockedAchievementsLabel: "_37mAWMKV9ks-", Name: "wbX1SNFc-dk-", ProgressBar: "ESnJOFxgfPQ-", ProgressRow: "_53OO-O0YPtI-", ShowDivider: "W-ZPULm0AOI-", TextSection: "_5uKxIzwAE-U-", TopSection: "_1he7YOj3C5k-", TopSectionAchievementIcon: "TpW4a9m8MDM-", Unlocked: "vNJSR5iMfnE-", UnlockedLabel: "XBJQJ9hzHpI-", UnlockedLabelPercent: "UUwtu-7VI8U-", NotAchieved: "mAK1qeTmGYI-", IconRow: "ZwJja6fjHhk-" },
+    { SectionHeader: "dAbleiHmMlo-", PadLeft: "OhK0egJc6q0-", LabelText: "JGvla4ojsWc-", Label: "bbjIetXoCMA-" },
+    { SeekTarget: "r-tPXWVPjIQ-", SpotlightLeftColumn: "B7iAnfBp1sw-", LeftColumn: "_55I3oyLe33U-", RightColumn: "LcjeGTqjtIs-" },
+    { Text: "oDEFTUumdv8-", "TextSize-2": "GeWSoC6e568-", Truncate: "Ic04FuZ-TKg-", TextWeight: "onLSYXBtvEU-", "TextSize-4": "RIS7imY3rYQ-" },
+    { Width: "LXuyTO7ejPo-", MinHeight: "pMmT9Mc1hok-", ZIndex: "_6GQVMv8tMXs-", Height: "sa-yPhXDpWI-", FlexShrink: "Yf-BDVYAocE-", Border: "ZHwuNyPjFYY-", BorderColor: "_60WSfkXr2MM-", TextAlign: "uGLQ-lijlWA-", "Radius-lg": "zANRA1HSa28-", Background: "GHgOdVtfrgI-", Overflow: "yMG3LQVyb4c-" },
+    { avatarHolder: "smhvevvCFp8-", avatarStatus: "EeWmhKXgAF8-", avatarFrame: "_2KbeoaNSkCU-", avatar: "SZjygYPGg9E-" },
+    { playerName: "DiM-YEuAiRQ-", statusAndName: "JT7Tc3-HVD8-" },
+    { AddGameButton: "HlivdmRReCw-" },
+    { DesktopApps: "_6oIezoaRXTQ-" },
+    { SummaryHeading: "F0eRwJLT4Nw-" },
+    { AppDetailsContent: "_1Kd8Fj2p4IA-" },
+  ];
   const steamUI = {
     // Big Picture has its own window and router (Q12); the desktop library otherwise (Q2, Q3).
     surface: () => {
@@ -58,18 +94,23 @@
       return { appid, name: appStore.GetAppOverviewByAppID(appid)?.display_name ?? "", exe: d?.strShortcutExe ?? "", launchOptions: d?.strShortcutLaunchOptions ?? "" };
     },
     classMap: null,
-    // Steam's class names are hashed per build; find them through its webpack class-map modules by readable key.
+    // Steam's modules: webpack's, or what the app found in the Vite build before this script ran (SteamModules.swift).
+    modules: () => {
+      if (!window.webpackChunksteamui) return window.__sra_modules ?? [];
+      let req;
+      webpackChunksteamui.push([[Math.random()], {}, (r) => { req = r; }]);
+      return Object.keys(req.m).map((id) => { try { return req(id); } catch (_) { return null; } }).filter((ex) => ex && typeof ex === "object");
+    },
+    classList: null,
+    classModules: () => steamUI.classList ??= window.webpackChunksteamui
+      ? steamUI.modules().filter((ex) => Object.values(ex).filter((v) => typeof v === "string").length > 2) : VITE_CLASSES,
+    // Steam's class names are hashed; find them through its class maps by readable key.
     findClass: (doc, key) => {
       if (!steamUI.classMap) {
-        let req;
-        webpackChunksteamui.push([[Math.random()], {}, (r) => { req = r; }]);
         const map = {};
-        for (const id of Object.keys(req.m)) {
-          let ex;
-          try { ex = req(id); } catch (_) { continue; }
-          if (!ex || typeof ex !== "object") continue;
+        for (const ex of steamUI.classModules()) {
           const entries = Object.entries(ex);
-          if (entries.length > 2 && entries.every(([, v]) => typeof v === "string")) {
+          if (entries.every(([, v]) => typeof v === "string")) {
             for (const [k, v] of entries) (map[k] ??= new Set()).add(v.split(" ")[0]);
           }
         }
@@ -79,20 +120,7 @@
       return hashes ? doc.querySelector([...hashes].map((h) => "." + CSS.escape(h)).join(",")) : null;
     },
     // A whole class-map module, picked by keys only it has, so shared names like "Name" or "Container" resolve to the right component.
-    modules: null,
-    classes: (...keys) => {
-      if (!steamUI.modules) {
-        let req;
-        webpackChunksteamui.push([[Math.random()], {}, (r) => { req = r; }]);
-        steamUI.modules = [];
-        for (const id of Object.keys(req.m)) {
-          let ex;
-          try { ex = req(id); } catch (_) { continue; }
-          if (ex && typeof ex === "object" && Object.values(ex).filter((v) => typeof v === "string").length > 2) steamUI.modules.push(ex);
-        }
-      }
-      return steamUI.modules.find((m) => keys.every((k) => typeof m[k] === "string")) ?? {};
-    },
+    classes: (...keys) => steamUI.classModules().find((m) => keys.every((k) => typeof m[k] === "string")) ?? {},
     // The store behind Steam's own achievements views (the overlay's Achievements window), found by the map only it has (Q16).
     achStore: undefined,
     achievementStore: () => {
@@ -112,12 +140,8 @@
       return steamUI.mobxObservable;
     },
     findExport: (test) => {
-      let req;
-      webpackChunksteamui.push([[Math.random()], {}, (r) => { req = r; }]);
-      for (const id of Object.keys(req.m)) {
-        let ex;
-        try { ex = req(id); } catch (_) { continue; }
-        const hit = ex && typeof ex === "object" && Object.values(ex).find(test);
+      for (const ex of steamUI.modules()) {
+        const hit = Object.values(ex).find(test);
         if (hit) return hit;
       }
       return null;
@@ -1433,11 +1457,12 @@
   const seedOf = (appid, p, steamid) => {
     const sets = setsOf(p), rows = sets.flatMap((sp) => sp.achievements), key = ["achievements", appid];
     const icon = (r, locked) => r.badgeURL.replace(/(_lock)?\.png$/, locked ? "_lock.png" : ".png") + (!locked && r.unlocked && r.hardcore ? "#hardcore" : "");
-    return [
-      [[...key, "schema"], { appid, language: "english", schema_hash: 1, schema_version: 1, groups: sets.map((sp, g) => ({
+    const schema = { appid, language: "english", schema_hash: 1, schema_version: 1, groups: sets.map((sp, g) => ({
         id: g, name: g ? `${subsetName(sp)} subset` : "", archived: false, ispublic: true, developeronly: false, dlcappid: 0, order: g,
         achievements: sp.achievements.map((r) => ({ internal_key: r.id, api_name: String(r.id), name: r.title, description: describe(r), hidden: false, archived: false,
-          icon_achieved: icon(r, false), icon_unachieved: icon(r, true), groupid: g, min_progress: 0, max_progress: 0 })) })) }],
+          icon_achieved: icon(r, false), icon_unachieved: icon(r, true), groupid: g, min_progress: 0, max_progress: 0 })) })) };
+    return [
+      [[...key, "schema"], schema], [[...key, "schema_v2"], schema],  // the name before and since client 1797451042
       [[...key, "globalpercentages"], { percentages: Object.fromEntries(rows.map((r) => [r.id, r.rarity ?? 0])) }],
       [[...key, "user_achievements", steamid], { appid, steamid, schema_hash: 1,
         achievements: Object.fromEntries(rows.map((r) => [r.id, { internal_key: r.id, unlocked: r.unlocked, unlock_time: r.unlockedAt ?? 0, progress: 0 }])),
@@ -1463,8 +1488,14 @@
   };
   // Steam answers for the shortcut itself again.
   const unseed = (appid) => { if (seeded.delete(appid)) steamUI.queryClient()?.removeQueries({ queryKey: ["achievements", appid] }); };
+  // Since client 1797451042 Steam loads achievement icons from its own disk cache, by file name: ours are whole URLs and stay as they are.
+  const iconURL = window.urlStore?.BuildCachedAchievementIconURL?.sraOriginal ?? window.urlStore?.BuildCachedAchievementIconURL;
+  if (iconURL) {
+    urlStore.BuildCachedAchievementIconURL = function (appid, icon) { return /^https:/.test(icon) ? icon : iconURL.call(this, appid, icon); };
+    urlStore.BuildCachedAchievementIconURL.sraOriginal = iconURL;
+  }
   // Steam hides the overlay toolbar's Achievements button for every shortcut; one with RA achievements gets it back.
-  // The button's rule sits in a lookup Steam exports only as a function, found by its source.
+  // The button's rule sits in a lookup table: in the Vite build the app finds it; webpack exported only a function over it, found by its source.
   let toolbarButton = null;  // { def, visible }: Steam's rule, put back on dispose
   const hookToolbarButton = () => {
     if (toolbarButton) return;
@@ -1472,6 +1503,7 @@
     const lookup = /^function \w+\(\w+\)\{const \w+=\w+\[\w+\];return typeof \w+=="function"\?\w+\(\):\w+\}$/;
     let def = null;
     steamUI.findExport((v) => {
+      if (typeof v?.Achievements?.buttonVisible === "function") return !!(def = v.Achievements);
       if (typeof v !== "function" || v.length !== 1 || !lookup.test(String(v))) return false;
       try { const d = v("Achievements"); if (d?.tooltipToken === "#AppOverlay_Toolbar_Achievements" && typeof d.buttonVisible === "function") def = d; } catch (_) {}
       return !!def;
@@ -1810,6 +1842,7 @@
       if (initFromProto) overviewProto.InitFromProto = initFromProto;
       for (const id of steamAchievements.keys()) feedSteam(id, null);
       for (const id of progress.keys()) forgetProgress(id);
+      if (iconURL) urlStore.BuildCachedAchievementIconURL = iconURL;
       if (toolbarButton?.def) toolbarButton.def.buttonVisible = toolbarButton.visible;
       optionsDoc?.removeEventListener("vgp_onbuttondown", onLibraryPad, true);
       if (allGames) { allGames.extra.set([]); allGames.computed.derivation = allGames.derivation; allGames.proto.BIsShortcut = allGames.isShortcut; }

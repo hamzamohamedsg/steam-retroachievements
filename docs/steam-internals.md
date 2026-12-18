@@ -7,6 +7,8 @@ Steam client build 1792618285, macOS 27.0.1, arm64. All expressions run in `Shar
 
 **Steam's achievements update (client 1794536281, 2026-11-11) replaced what Q13's achievements page and perfect-game notes, Q16's window data and Q18's entries describe: see Q20.**
 
+**Client 1797451042 (2026-12-16) replaced Q8's webpack modules with a Vite bundle, and renamed one of Q20's queries: see Q21.**
+
 ## Q1 Bundle id, port, target
 - `osascript -e 'id of app "Steam"'` → `com.valvesoftware.steam`
 - With the marker present, Steam Helper starts with `--remote-debugging-address=127.0.0.1 --remote-debugging-port=8080`. `http://127.0.0.1:8080/json` answered 4 s after `open -a Steam`, with a `page` target titled `SharedJSContext` that has a `webSocketDebuggerUrl`.
@@ -156,3 +158,12 @@ Steam's 2026-11-11 client update (Achievement Sets) rebuilt every achievements v
 - **Toasts** (Q17): unchanged. There is no "set complete" toast.
 - Steam's percentages round (`toLocaleString` with no fraction digits), where ours used to floor.
 
+## Q21 The Vite bundle (verified 2026-12-18, build 1797451042)
+Steam's UI moved from webpack to Vite ES modules (`library.js` + `chunk~<hash>.js`), in the beta from 2026-11-24 and for everyone from 2026-12-16. `webpackChunksteamui` is gone, so every lookup in Q8 and Q13 failed. Both bundles are supported; the script tells them apart by that global.
+- **Exports:** the loaded chunks are the `link[rel=modulepreload]` and `script[type=module]` URLs in `SharedJSContext`. `import(url)` with the same URL hands back the running module, without running it again. The query client and MobX's `observable` are still exports.
+- **Not exported:** the achievements store (`m_mapMyAchievements`, Q16) and the overlay toolbar's table (`Achievements.buttonVisible`). DevTools sees them: `Runtime.getProperties` on any function of the chunk lists `[[Scopes]]`, whose first entry's `object` holds every module variable. `SteamModules.swift` does this before the script runs (about 5 ms) and leaves everything in `window.__sra_modules`. MobX's descriptor cache also has an `m_mapMyAchievements` key, so check for a real map.
+- **Class names:** inlined as hashed strings (`HlivdmRReCw-`), with no readable keys anywhere. `VITE_CLASSES` in `inject.js` lists the ones used. 12,974 of 12,989 were the same in the November beta and this release.
+- **Finding a class again** after it changes: a stylesheet's classes keep their order in the CSS file and in the JS (`var a=`…-`,b=`…-`` runs), so a neighbour that still matches gives the place. The old names came from matching the webpack build's CSS rules to the new ones, checked against the same page's DOM in both builds.
+- **Queries (Q20):** the schema's key is now `["achievements", appid, "schema_v2"]`, same shape. A new `local_user_achievements` entry is merged over the user's; for a shortcut it's null.
+- **Icons:** the schema's icons are file names that `urlStore.BuildCachedAchievementIconURL(appid, icon)` turns into `steamloopback.host/clientassets/achievements/…`. A whole URL broke on that, so the script lets `https:` ones through.
+- For the dev loop (`scripts/steam-eval.mjs` with `inject.js`), `window.__sra_modules` stays from the app's last connection.

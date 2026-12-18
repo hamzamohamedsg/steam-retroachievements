@@ -97,4 +97,40 @@ struct DevToolsSocketTests {
         defer { socket.close() }
         #expect(await replies(socket, ids: [1], seconds: 15).ended)
     }
+
+    /// What inject.js needs from Steam's own code, on whichever bundle this Steam has.
+    @MainActor @Test func findsSteamsModules() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sra-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let steam = SteamConnection(marker: DebugMarker(directory: dir), script: { "1" }, onBinding: { _ in nil })
+        var errors: [String] = []
+        steam.onError = { errors.append($0) }
+        steam.start()
+        for _ in 0..<100 where steam.state != .connected { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(errors == [])
+        let found = try await steam.evaluate("""
+            !!window.webpackChunksteamui || [(v) => typeof v.m_mapMyAchievements?.has === "function", (v) => typeof v.Achievements?.buttonVisible === "function",
+              (v) => typeof v.getQueryCache === "function", (v) => v.box && v.map && v.array]
+              .every((test) => window.__sra_modules.some((m) => Object.values(m).some((v) => { try { return !!test(v); } catch (_) { return false; } })))
+            """)
+        #expect(found as? Bool == true)
+    }
+}
+
+/// Steam's Vite build has no readable class names, so inject.js lists the ones it uses: a lookup of one that isn't listed draws nothing.
+@Test func viteClassesCoverEveryLookup() throws {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../steam/inject.js").standardizedFileURL
+    let js = try String(contentsOf: file, encoding: .utf8)
+    let start = try #require(js.range(of: "const VITE_CLASSES = ["))
+    let end = try #require(js.range(of: "  ];", range: start.upperBound..<js.endIndex))
+    let name = #/"?([\w-]+)"?: "[\w-]+"/#, quoted = #/"([\w-]+)"/#
+    let sheets = js[start.upperBound..<end.lowerBound].split(whereSeparator: \.isNewline).map { Set($0.matches(of: name).map { String($0.1) }) }
+    let lookups = js.matches(of: #/steamUI\.(?:classes|findClass)\(([^)]*"[^)]*)\)/#).map { $0.1.matches(of: quoted).map { String($0.1) } }
+    #expect(sheets.count > 20 && lookups.count > 20)
+    for keys in lookups {
+        // findClass(doc, bpm ? "A" : "B") names two sheets; classes("A", "B") must find both in one.
+        #expect(sheets.contains { $0.isSuperset(of: keys) } || keys == ["AppDetailsContent", "RightColumn"] && keys.allSatisfy { k in sheets.contains { $0.contains(k) } },
+                "\(keys)")
+    }
 }
