@@ -50,6 +50,7 @@ struct MenuContent: View {
             Button("Update Available: \(update.version)…") { AppModel.open(update.page) }
         }
         Divider()
+        Button("Uninstall…") { confirmUninstall() }
         Button("Quit Steam RetroAchievements") { NSApp.terminate(nil) }
         Button("Quit and Close Steam's Debug Port") { model.quitting(closePort: true); NSApp.terminate(nil) }
     }
@@ -58,6 +59,20 @@ struct MenuContent: View {
     func openInSteam(_ function: String) {
         model.steam.activateSteam()
         Task { await model.run("window.__sra.\(function)()") }
+    }
+
+    func confirmUninstall() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Uninstall Steam RetroAchievements?"
+        alert.informativeText = "This turns off Steam's debug switch and Open at login, deletes your saved sign-in and cached data, and moves the app to the Trash. Games it added stay in your library. Restart Steam afterwards."
+        let uninstall = alert.addButton(withTitle: "Uninstall")
+        uninstall.hasDestructiveAction = true
+        uninstall.keyEquivalent = ""  // the first button answers Return otherwise
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { await model.uninstallFromMenu() }
     }
 
     func confirmRestartSteam() {
@@ -81,6 +96,9 @@ enum Headless {
     @MainActor static func main() async {
         // The updater runs a new copy with this before replacing the old one, so every release must keep answering it, first.
         if CommandLine.arguments.contains("--version") { print(UpdateChecker.currentVersion); exit(0) }
+        #if os(Linux)
+        if CommandLine.arguments.contains("--uninstall") { AppModel.shared.uninstallCommand() }
+        #endif
         #if os(Windows)
         Tray.replaceRunningCopy()
         Tray.start()

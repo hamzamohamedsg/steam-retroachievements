@@ -71,19 +71,31 @@ enum LoginItem {
 enum RunningCopy {
     static var pidFile: URL { AppPaths.data.appendingPathComponent("steam-retroachievements.pid") }
 
+    /// The other copy that's running, if any.
+    private static var pid: Int32? {
+        guard let pid = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
+              pid != getpid(),
+              // A pid can be reused: signal it only while it's still this program (comm is cut to 15 characters).
+              (try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8))?.hasPrefix("steam-retroach") == true else { return nil }
+        return pid
+    }
+
+    /// Before uninstalling: waits until it's gone, or it would write its files back.
+    static func stop() {
+        guard let pid else { return }
+        kill(pid, SIGTERM)
+        for _ in 0..<50 where kill(pid, 0) == 0 { usleep(100_000) }
+        if kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+    }
+
     static func takeOver() {
-        if let pid = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
-           pid != getpid(),
-           // A pid can be reused: signal it only while it's still this program (comm is cut to 15 characters).
-           (try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8))?.hasPrefix("steam-retroach") == true {
-            kill(pid, SIGTERM)
-        }
+        if let pid { kill(pid, SIGTERM) }
         try? FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
         try? "\(getpid())".write(to: pidFile, atomically: true, encoding: .utf8)
     }
 }
 
-/// An app-menu entry with the icon, pointing at wherever this copy of the program is (it's rewritten on every launch).
+/// An app-menu entry with the icon and, on right-click, Uninstall…, pointing at wherever this copy of the program is (it's rewritten on every launch).
 enum DesktopEntry {
     static var file: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/applications/steam-retroachievements.desktop") }
 
@@ -99,6 +111,11 @@ enum DesktopEntry {
         Icon=\(icon)
         Terminal=false
         Categories=Game;
+        Actions=uninstall;
+
+        [Desktop Action uninstall]
+        Name=Uninstall…
+        Exec="\(AppPaths.executable)" --uninstall
 
         """.write(to: file, atomically: true, encoding: .utf8)
     }

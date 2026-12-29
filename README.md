@@ -136,14 +136,14 @@ A shortcut with no ROM in its launch options just opens the emulator's menu, so 
 
 ## 🧹 Uninstalling
 
-In Steam, open the **RetroAchievements** dialog, click **Uninstall…**, and confirm. This removes:
+In Steam, open the **RetroAchievements** dialog, click **Uninstall…**, and confirm. You can also choose **Uninstall…** from the menu bar (macOS), the tray (Windows) or a right-click on the app's entry in the app menu (Linux), or run `steam-retroachievements --uninstall` in a terminal (Linux). These work without Steam. This removes:
 - the developer switch
 - your saved sign-in
 - cached data and the log
 - open at login
 - the app-menu entry (Linux)
 
-On macOS it then moves the app to the Trash; on Linux and Windows, delete the program's folder yourself. Restart Steam afterwards. Games the app added stay in your library.
+On macOS it then moves the app to the Trash; on Linux and Windows, delete the program's folder yourself. Uninstall before you delete the folder: deleting it alone leaves the rest behind. Restart Steam afterwards. Games the app added stay in your library.
 
 ---
 

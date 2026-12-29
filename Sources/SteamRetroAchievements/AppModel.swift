@@ -208,22 +208,94 @@ import WinSDK
 
     /// The Settings dialog asked first. Quits once the bridge reply has had time to reach Steam.
     func uninstall() {
-        steam.stop()
-        do { try marker.remove() } catch { Log.error("debug switch: \(error)") }  // first: the log goes next
-        do {
-            try Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app),
-                                deleteCredentials: CredentialStore.delete, disableLogin: { try? LoginItem.set(false) })
-        } catch {
-            Log.error("uninstall: \(error)")
-        }
-        #if os(Linux)
-        try? FileManager.default.removeItem(at: DesktopEntry.file)
-        #endif
+        removeEverything()
         Task {
             try? await Task.sleep(for: .seconds(1))
             exit(0)
         }
     }
+
+    /// Returns what couldn't be removed, for the menu's Uninstall… to show.
+    @discardableResult private func removeEverything() -> [String] {
+        var left: [String] = []
+        steam.stop()
+        do { try marker.remove() } catch {  // first: the log goes next
+            Log.error("debug switch: \(error)")
+            left.append("Steam's debug switch, the file .cef-enable-remote-debugging in Steam's folder")
+        }
+        do {
+            try Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app), deleteCredentials: CredentialStore.delete,
+                                disableLogin: { try? LoginItem.set(false) })
+        } catch {
+            Log.error("uninstall: \(error)")
+        }
+        // Looked up rather than caught: macOS also throws for a login item that was never on.
+        if LoginItem.isEnabled { left.append("Open at login") }
+        #if os(Linux)
+        try? FileManager.default.removeItem(at: DesktopEntry.file)
+        let files = [AppPaths.data, DesktopEntry.file]
+        #else
+        let files = [AppPaths.data, AppPaths.app].compactMap { $0 }
+        #endif
+        left += files.map(\.path).filter(FileManager.default.fileExists)
+        return left
+    }
+
+    #if os(Linux)
+    /// `--uninstall`: typed in a terminal, which then asks and answers there, or Uninstall… on the app-menu entry, which uses dialogs.
+    func uninstallCommand() -> Never {
+        let terminal = isatty(STDIN_FILENO) == 1
+        let folder = URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent().path
+        let title = "Uninstall Steam RetroAchievements?"
+        let question = "This turns off Steam's debug switch and Open at login, and deletes your saved sign-in and cached data. Games it added stay in your library."
+        if terminal {
+            print("\(title)\n\(question)\nType y to uninstall, anything else to cancel:")
+            guard ["y", "yes"].contains(readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? "") else { print("Cancelled."); exit(1) }
+        } else {
+            let answer = Self.dialog(kdialog: ["--title", title, "--warningcontinuecancel", question, "--continue-label", "Uninstall"],
+                                     zenity: ["--question", "--no-markup", "--default-cancel", "--title", title, "--text", question, "--ok-label", "Uninstall"])
+            if answer.status == 127 { Self.notify("Uninstall from a terminal", "This needs kdialog or zenity to ask first. In a terminal, run: \"\(AppPaths.executable)\" --uninstall") }
+            guard answer.status == 0 else { exit(1) }
+        }
+        RunningCopy.stop()
+        let left = removeEverything()
+        let result = (left.isEmpty ? "Steam RetroAchievements was removed." : "Some things couldn't be removed. Delete these yourself:\n- \(left.joined(separator: "\n- "))")
+            + "\n\nTo finish, delete the program's folder and restart Steam if it's open:\n\(folder)"
+        if terminal { print(result) } else {
+            _ = Self.dialog(kdialog: ["--title", "Steam RetroAchievements", "--msgbox", result],
+                            zenity: ["--info", "--no-markup", "--title", "Steam RetroAchievements", "--text", result])
+        }
+        exit(left.isEmpty ? 0 : 1)
+    }
+
+    /// KDE (Steam Deck desktop) has kdialog; 127 means env didn't find it.
+    nonisolated private static func dialog(kdialog: [String], zenity: [String]) -> (status: Int32, output: String) {
+        let out = runProcess("/usr/bin/env", ["kdialog"] + kdialog)
+        return out.status == 127 || out.status == -1 ? runProcess("/usr/bin/env", ["zenity"] + zenity) : out
+    }
+    #else
+    /// Uninstall… in the menu bar or tray, which asked first. It works without Steam, where the Settings dialog can't be reached.
+    func uninstallFromMenu() async {
+        await run("window.__sra?.dispose()")  // Steam's dialog does this itself; without a connection it fails at once
+        let left = removeEverything()
+        let list = "Delete these yourself:\n- \(left.joined(separator: "\n- "))"
+        #if os(macOS)
+        if !left.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Some things couldn't be removed"
+            alert.informativeText = list
+            NSApp.activate()
+            alert.runModal()
+        }
+        #else
+        // The message holds the main actor until the exit, so nothing of the app's can write a file back.
+        Tray.message(left.isEmpty ? "Steam RetroAchievements was removed" : "Some things couldn't be removed",
+                     (left.isEmpty ? "" : list + "\n\n")
+                        + "To finish, delete the program's folder and restart Steam if it's open:\n\(Tray.programFolder)")
+        #endif
+        exit(0)
+    }
+    #endif
 
     /// Update Now, from the menu, the tray or the Steam dialog. nil when the new copy is starting, otherwise the error to show.
     /// Whatever goes wrong, the old copy keeps running and the release page opens.
@@ -323,11 +395,9 @@ import WinSDK
             let utf8 = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
             let out = runProcess("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-STA", "-Command", utf8 + script])
             #else
-            // KDE (Steam Deck desktop) has kdialog; 127 means env didn't find it. A cancel exits 1 with no output.
-            var out = runProcess("/usr/bin/env", ["kdialog", directory ? "--getexistingdirectory" : "--getopenfilename", NSHomeDirectory()])
-            if out.status == 127 || out.status == -1 {
-                out = runProcess("/usr/bin/env", directory ? ["zenity", "--file-selection", "--directory"] : ["zenity", "--file-selection"])
-            }
+            // A cancel exits 1 with no output.
+            let out = dialog(kdialog: [directory ? "--getexistingdirectory" : "--getopenfilename", NSHomeDirectory()],
+                             zenity: directory ? ["--file-selection", "--directory"] : ["--file-selection"])
             #endif
             let path = out.output.trimmingCharacters(in: .whitespacesAndNewlines)
             return out.status == 0 && !path.isEmpty ? path : nil

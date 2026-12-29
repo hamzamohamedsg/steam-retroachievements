@@ -53,6 +53,28 @@ jobs:
           cp docs/icon.png "$out/icon.png"
           tar -czf "$out.tar.gz" "$out"
 
+      # Both ways to uninstall, on the real program: the question in a terminal, and the app menu's dialog (a stand-in for kdialog).
+      - name: Uninstall
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          app="$PWD/steam-retroachievements-linux/steam-retroachievements"
+          export HOME="$(mktemp -d)" PATH="$(mktemp -d):$PATH"
+          data="$HOME/.local/share/steam-retroachievements"
+          files=("$HOME/.steam/steam/.cef-enable-remote-debugging" "$HOME/.local/share/applications/steam-retroachievements.desktop" "$data/steam-retroachievements.pid")
+          mkdir -p "$HOME/.steam/steam"
+          start() { "$app" > /dev/null & pid=$!; for f in "${files[@]}"; do until [ -e "$f" ]; do sleep 0.2; done; done; }
+          kept() { kill -0 $pid; for f in "${files[@]}"; do [ -e "$f" ] || { echo "missing: $f"; exit 1; }; done; }
+          gone() { ! kill -0 $pid 2>/dev/null || { echo "still running"; exit 1; }; for f in "${files[@]}" "$data"; do [ ! -e "$f" ] || { echo "left: $f"; exit 1; }; done; }
+          kdialog() { printf '#!/bin/sh\nexit %s\n' "$1" > "${PATH%%:*}/kdialog"; chmod +x "${PATH%%:*}/kdialog"; }
+          start
+          grep -A2 'Desktop Action uninstall' "${files[1]}"
+          script -qec "'$app' --uninstall" /dev/null <<< n || true; kept
+          script -qec "'$app' --uninstall" /dev/null <<< y; gone
+          start
+          kdialog 2; "$app" --uninstall < /dev/null || true; kept
+          kdialog 0; "$app" --uninstall < /dev/null; gone
+
       - uses: actions/upload-artifact@v4
         with:
           name: steam-retroachievements-linux

@@ -16,6 +16,7 @@ enum Tray {
     static let addGamesCommand = 5
     static let settingsCommand = 6
     static let restartCommand = 7
+    static let uninstallCommand = 8
     static let steam = Mutex(SteamState.steamNotRunning)
     static let update = Mutex<(version: String, page: URL)?>(nil)
 
@@ -114,6 +115,14 @@ enum Tray {
             Task { @MainActor in await AppModel.shared.steam.restartSteam() }
             return 0
         }
+        // The question disables its owner while it's open: a second click must not ask again.
+        if msg == UINT(WM_COMMAND), Int(wParam & 0xFFFF) == uninstallCommand {
+            guard IsWindowEnabled(hwnd), confirmUninstall(hwnd) else { return 0 }
+            var nid = notifyData(hwnd)
+            Shell_NotifyIconW(DWORD(NIM_DELETE), &nid)
+            Task { @MainActor in await AppModel.shared.uninstallFromMenu() }
+            return 0
+        }
         if msg == taskbarCreated {
             addIcon(hwnd)
             return 0
@@ -122,6 +131,26 @@ enum Tray {
         let mouse = UINT(lParam & 0xFFFF)
         if mouse == UINT(WM_RBUTTONUP) || mouse == UINT(WM_LBUTTONUP) { showMenu(hwnd) }
         return 0
+    }
+
+    static var programFolder: String {
+        URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent().withUnsafeFileSystemRepresentation { String(cString: $0!) }
+    }
+
+    private static func confirmUninstall(_ hwnd: HWND?) -> Bool {
+        message("Uninstall Steam RetroAchievements?", """
+            This turns off Steam's debug switch and Open at login, and deletes your saved sign-in and cached data. Games it added stay in your library.
+
+            Afterwards, delete the program's folder yourself and restart Steam:
+            \(programFolder)
+            """, owner: hwnd, style: MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK
+    }
+
+    /// Waits until the user closes it. MB_SETFOREGROUND: the app has no window of its own to put it in front of.
+    @discardableResult static func message(_ title: String, _ text: String, owner: HWND? = nil, style: Int32 = MB_OK) -> Int32 {
+        text.withCString(encodedAs: UTF16.self) { text in
+            title.withCString(encodedAs: UTF16.self) { MessageBoxW(owner, text, $0, UINT(style | MB_SETFOREGROUND)) }
+        }
     }
 
     private static func showMenu(_ hwnd: HWND?) {
@@ -140,6 +169,7 @@ enum Tray {
             "Update Now (\(version))".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(installCommand), $0) }
             "Update available: \(version)".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(updateCommand), $0) }
         }
+        "Uninstall…".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(uninstallCommand), $0) }
         "Quit Steam RetroAchievements".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(quitCommand), $0) }
         "Quit and Close Steam's Debug Port".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(closePortCommand), $0) }
         var point = POINT()
