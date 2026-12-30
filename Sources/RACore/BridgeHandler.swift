@@ -110,6 +110,8 @@ public final class BridgeHandler: BridgeHandling {
     }
 
     struct ShortcutParams: Decodable { var shortcut: ShortcutInfo }
+    /// `artwork`: false leaves out a PS3 game's pictures, which are megabytes.
+    struct PanelParams: Decodable { var shortcut: ShortcutInfo; var artwork: Bool? }
     struct SearchParams: Decodable { var consoleId: Int; var query: String }
     struct ChooseParams: Decodable { var shortcut: ShortcutInfo; var gameId: Int; var consoleId: Int }
     struct LogParams: Decodable { var level: String; var message: String }
@@ -215,9 +217,11 @@ public final class BridgeHandler: BridgeHandling {
             actions.log(p.level, p.message)
             return Data("null".utf8)
         case "getPanel":
-            return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: false))
+            let p = try d.decode(PanelParams.self, from: params)
+            return try encode(await panel(p.shortcut, fresh: false, artwork: p.artwork ?? true))
         case "refreshPanel":
-            return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: true))
+            let p = try d.decode(PanelParams.self, from: params)
+            return try encode(await panel(p.shortcut, fresh: true, artwork: p.artwork ?? true))
         case "chooseGame":
             let p = try d.decode(ChooseParams.self, from: params)
             guard let s = await services() else { return try encode(PanelBuilder.signedOut()) }
@@ -666,7 +670,7 @@ public final class BridgeHandler: BridgeHandling {
         return out
     }
 
-    private func panel(_ shortcut: ShortcutInfo, fresh: Bool) async -> PanelPayload {
+    private func panel(_ shortcut: ShortcutInfo, fresh: Bool, artwork: Bool) async -> PanelPayload {
         if Self.isPS3(shortcut) {
             // RPCS3 itself, to open its menu.
             guard let game = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions)?.romPath else { return PanelBuilder.hidden() }
@@ -677,7 +681,7 @@ public final class BridgeHandler: BridgeHandling {
                 missing.provider = "rpcs3"
                 return missing
             }
-            return provider.panel(provider.snapshot())
+            return provider.panel(provider.snapshot(), artwork: artwork)
         }
         guard let s = await services() else { return PanelBuilder.signedOut() }
         if let gameId = shortcut.gameId, let consoleId = shortcut.consoleId {

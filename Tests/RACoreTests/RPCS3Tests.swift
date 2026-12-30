@@ -472,6 +472,16 @@ func ps3ConsoleClockOffsetStillAnnounces(file: String, offset: Double) async thr
 
     // The scan names the icon; only a PS3 icon file is read for it.
     _ = try await bridge.configurePS3(.init(directory: dir.path))
+    // The page asks without the pictures first, and compares that with what it already shows.
+    let game = ShortcutInfo(appid: 7, name: "PS3", exe: exe, launchOptions: "--no-gui \"\(root.path)\"")
+    let shortcut = String(decoding: try JSONEncoder().encode(game), as: UTF8.self)
+    func asked(_ options: String) async throws -> PanelPayload {
+        try JSONDecoder().decode(PanelPayload.self, from: try await bridge.handle(method: "getPanel", params: Data("{\"shortcut\":\(shortcut)\(options)}".utf8)))
+    }
+    let quick = try await asked(",\"artwork\":false"), whole = try await asked("")
+    #expect(whole.game?.iconURL.hasPrefix("data:image/png") == true)
+    #expect(quick.game?.iconURL == "")
+    #expect(quick.summary?.percent == 50 && quick.achievements.map(\.title) == whole.achievements.map(\.title))
     let path = try #require(bridge.ps3Rows(found, folders: [], shortcuts: []).first?.iconPath)
     #expect(bridge.ps3Icon(path) == "data:image/png;base64," + icon.base64EncodedString())
     try write(icon, dir, "private.png")

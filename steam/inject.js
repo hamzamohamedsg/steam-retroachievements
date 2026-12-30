@@ -77,10 +77,10 @@
       if (bpm) {
         // The Big Picture window's own history; the focused one is null while another app has focus.
         const history = SteamUIStore.WindowStore?.GamepadUIMainWindowInstance?.m_history ?? SteamUIStore.GetFocusedWindowInstance?.()?.m_history;
-        return { doc: bpm, bpm: true, route: history?.location?.pathname ?? "" };
+        return { doc: bpm, bpm: true, history, route: history?.location?.pathname ?? "" };
       }
       const doc = g_PopupManager.GetExistingPopup("SP Desktop_uid0")?.m_popup?.document;
-      return doc ? { doc, bpm: false, route: window.MainWindowBrowserManager?.m_lastLocation?.pathname ?? "" } : null;
+      return doc ? { doc, bpm: false, history: window.MainWindowBrowserManager?.m_history, route: window.MainWindowBrowserManager?.m_lastLocation?.pathname ?? "" } : null;
     },
     doc: () => steamUI.surface()?.doc ?? null,
     appid: (surface) => Number(/^\/library\/app\/(\d+)/.exec(surface?.route ?? "")?.[1]) || null,
@@ -303,7 +303,7 @@
     }));
     return p;
   };
-  const askPanel = async (method, shortcut) => dressTrophies(await call(method, { shortcut }, 180000));
+  const askPanel = async (method, shortcut, options) => dressTrophies(await call(method, { shortcut, ...options }, 180000));
 
   const applyArt = async (appid, art) => {
     await Promise.all(art.images.map((i) => SteamClient.Apps.SetCustomArtworkForApp(appid, i.data, i.ext, i.assetType)));
@@ -851,6 +851,7 @@
 
   // ---------------------------------------------------------------- panel (built from Steam's own classes: docs/steam-internals.md Q13)
   let current = null;        // { appid, shortcut, payload, nodes }
+  const pages = new Map();   // appid → its last `current`: a game seen before is drawn from here at once, and refreshed behind it
   let hoverCard = null;
   const c = (mod, ...keys) => keys.map((k) => mod[k] ?? "").join(" ");
   const K = {
@@ -886,6 +887,12 @@
 
   // The game's own set, then its subsets: Steam's achievement sets (Q20). A subset counts toward the totals once something in it
   // is unlocked, the way a Steam DLC set only counts for players who have the DLC: mastering the game alone still reads 100%.
+  // Whether two answers show the same. A PS3 game's are compared without the pictures, which the quick answer (`bare`) doesn't have.
+  const pictures = new Set(["badgeURL", "colour", "iconURL"]);
+  const same = (a, b) => {
+    const text = (p) => JSON.stringify(p, isPS3(p) ? (k, v) => pictures.has(k) ? undefined : v : undefined);
+    return !!a && !a.bare && text(a) === text(b);
+  };
   const setsOf = (p) => [p, ...(p.subsets ?? []).filter((sp) => sp.state === "matched")];
   const earnedIn = (sp) => sp.achievements.filter((r) => r.unlocked).length;
   const counted = (p) => setsOf(p).filter((sp, i) => i === 0 || earnedIn(sp) > 0);
@@ -1105,20 +1112,32 @@
       !current?.bpm && p.state === "error" && el(doc, "button", { class: steamButton, onclick: () => load(current.appid, "getPanel") }, "Try Again"),
       !current?.bpm && !library.games.has(current?.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork")));
 
+  // Whether an element is still the page being left. The desktop makes a new one per game; Big Picture keeps it, and only React knows whose it is.
+  const isLeaving = (host) => {
+    if (host !== current.leaving) return false;
+    let fiber = host[Object.keys(host).find((k) => k.startsWith("__reactFiber"))];
+    const appid = (props) => props?.overview?.appid ?? props?.appid;
+    while (fiber && !appid(fiber.memoizedProps)) fiber = fiber.return;
+    return appid(fiber?.memoizedProps) !== current.appid;
+  };
+  // Steam can draw the column our section goes in before the play bar and the feed's column.
+  const pageDrawn = (doc) => !!(steamUI.findClass(doc, "LeftColumn") && steamUI.findClass(doc, "AppButtonsContainer"));
+
   const render = (payload) => {
     const doc = steamUI.doc();
     if (!doc || !current) return;
     current.payload = payload;
     feedSteam(current.appid, payload);
-    if (isPS3(payload)) ensurePS3();
-    else if (payload.game) { ensureLeaderboards(payload); ensureCommunity(payload); }
+    if (payload.game && !isPS3(payload)) ensureLeaderboards(payload);
     const refocus = current.bpm && current.tab === bpmTab(doc) ? [...doc.querySelectorAll("[data-sra-panel] .sra-item")].indexOf(doc.activeElement) : -1;
     const focusKey = doc.activeElement?.sraKey ?? doc.activeElement?.sraURL;  // what it shows: entries that arrive later move its place
     removePanel();
     current.nodes = [];
     if (payload.state === "hidden") return;
     const host = steamUI.panelHost(doc, current.bpm);
-    if (!host) return;
+    if (!host || isLeaving(host)) return;
+    // Only now is the selected tab this page's, which decides what these ask for.
+    if (isPS3(payload)) ensurePS3(); else if (payload.game) ensureCommunity(payload);
     ensureStyle(doc);
     if (current.bpm) {
       // Like a Steam game: unlocks in the ACTIVITY feed, the achievements section under YOUR STUFF, other players under COMMUNITY, details and links under GAME INFO.
@@ -1142,6 +1161,7 @@
     current.nodes.push(main);
     if (current.lb?.sets?.length) { const lb = leaderboardsSection(doc, current.lb.sets); main.after(lb); current.nodes.push(lb); }
     main.querySelectorAll(".sra-iconrow").forEach((w) => w.sraFit?.());  // the subset row shows every icon
+    current.partial = !!p.game && !pageDrawn(doc);
     const left = p.game && steamUI.findClass(doc, "LeftColumn");
     if (left) {
       const notice = K.notice().Body && left.querySelector("." + CSS.escape(K.notice().Body.split(" ")[0]));
@@ -1238,7 +1258,9 @@
     const page = current, community = page.community = { key, tab, gameId: p.game.id, data: page.community?.data };
     call("activity", { gameId: p.game.id, ...want }, 60000).then(safe((data) => {
       if (current !== page || page.community !== community) return;
+      const unchanged = JSON.stringify(data) === JSON.stringify(community.data);
       community.data = data;
+      if (unchanged) return;
       if (page.payload) render(page.payload);
     }), (e) => log("error", `activity: ${e?.message ?? e}`));
   };
@@ -1500,13 +1522,15 @@
     if (!current || !p.game) return;
     const key = lbGameIds(p).join(",");
     if (current.lb?.key === key) return;
-    const appid = current.appid, lb = current.lb = { key, sets: null };
+    // The last visit's (`seen`) stay up while they're asked for again.
+    const appid = current.appid, lb = current.lb = { key, sets: current.lb?.seen === key ? current.lb.sets : null };
     const fresh = lbFresh.delete(appid);
     call("leaderboards", { gameIds: lbGameIds(p), fresh }, 90000).then(safe((sets) => {
       if (current?.appid !== appid || current.lb !== lb) return;
+      const before = JSON.stringify(lb.sets ?? []);
       lb.sets = sets.map((s) => ({ ...s, name: lbSetName(p, s.gameId) })).filter((s) => s.boards.length);
-      if (current.payload) render(current.payload);
-    }), (e) => { if (current?.lb === lb) current.lb = null; log("error", `leaderboards: ${e?.message ?? e}`); });  // the next draw asks again
+      if (current.payload && JSON.stringify(lb.sets) !== before) render(current.payload);
+    }), (e) => { if (current?.lb === lb) current.lb = lb.sets && { seen: key, sets: lb.sets }; log("error", `leaderboards: ${e?.message ?? e}`); });  // the next draw asks again
   };
   const allBoards = (sets) => sets.flatMap((s) => s.boards.map((b) => ({ ...b, setName: s.name, gameId: s.gameId })));
 
@@ -1849,7 +1873,9 @@
         }
         closeOverlay?.();
         syncLibrary();
-        if (current?.appid === appid) render(payload);
+        // A new page: a reply still on its way is about the game this one replaces.
+        pages.delete(appid);
+        if (current?.appid === appid) { pages.set(appid, current = { ...current, community: null, lb: null }); render(payload); }
       } }, el(doc, "img", { src: g.iconURL, alt: "" }),
         el(doc, "div", { class: "sra-row-main" }, el(doc, "div", { class: "sra-row-title" }, g.title)),
         el(doc, "div", { class: "sra-row-side" }, `${g.numAchievements} achievements`))));
@@ -2129,6 +2155,11 @@
   const head = (doc, text) => el(doc, "div", { class: "sra-head" }, text);
   // Nothing of the last account's stays: not in Steam's own achievement stores, nor in a reply still on its way (`load` checks for the page it was for).
   // PS3 games have nothing to do with the account: theirs stays, and one that's running goes on being watched.
+  const startOver = (blank) => {
+    current = { ...current, payload: null, ...blank };
+    pages.set(current.appid, current);
+    load(current.appid, "getPanel");
+  };
   const signedInChanged = () => {
     for (const id of [...steamAchievements.keys()]) if (!isPS3(seeded.get(id)?.payload)) feedSteam(id, null);
     for (const [id, s] of sessions) if (!s.local) sessions.delete(id);
@@ -2136,7 +2167,8 @@
     forgetLibrary();
     syncPlaytimes();
     syncLibrary();
-    if (current) { current = { ...current, payload: null, community: null, lb: null }; load(current.appid, "getPanel"); }
+    pages.clear();
+    if (current) startOver({ community: null, lb: null });
   };
   // The PS3's own trophies, out of its firmware's file (a PlayStation resource file, RCO): a compressed table with each picture's name, place
   // and size, then the pictures, compressed one by one. They're 100 x 100 in GIM files, as DXT5: 4 x 4 blocks of an alpha part and a colour part.
@@ -2188,7 +2220,9 @@
     for (const [id, session] of sessions) if (session.local) sessions.delete(id);
     for (const id of localGames) forgetProgress(id);
     localGames.clear();
-    if (isPS3(current?.payload)) { current = { ...current, payload: null, ps3: null }; load(current.appid, "getPanel"); }
+    pages.clear();
+    if (current && (!current.payload || isPS3(current.payload))) startOver({ ps3: null });  // one that's still loading could be a PS3 game's
+    else if (current) pages.set(current.appid, current);
     loadTrophyIcons().catch((e) => log("error", `trophy icons: ${e?.message ?? e}`));
     await syncPS3(await listShortcuts());
   };
@@ -3049,6 +3083,8 @@
   const feedSteam = (appid, p) => {
     const store = steamUI.achievementStore();
     if (!store || p?.state === "error") return;  // a failed fetch keeps what Steam already shows
+    const page = pages.get(appid);
+    if (page && page !== current) page.payload = p;  // its overlay, or a late answer: the page opens with it
     const steamid = window.App?.m_CurrentUser?.strSteamID, main = steamid ? toRows(p) : [];  // the queries are kept per Steam account
     if ((!main.length && !steamAchievements.has(appid)) || seeded.get(appid)?.payload === p) return;
     const achieved = main.filter((r) => r.bAchieved), unachieved = main.filter((r) => !r.bAchieved);
@@ -3614,17 +3650,80 @@
     }), 20000);
     let payload;
     try {
-      payload = await askPanel(method, shortcut);
+      payload = await askPanel(method, shortcut, { artwork: false });
+      // A PS3 game's trophies are read in no time, its pictures aren't: they follow, and only when there's something new to show.
+      if (isPS3(payload) && payload.game) {
+        if (current !== page || same(page.payload, payload)) return;
+        if (!page.payload) render(Object.assign(payload, { bare: true }));
+        payload = await askPanel(method, shortcut);
+      }
     } catch (e) {
       log("error", e?.message ?? e);
       return;
     } finally {
       clearTimeout(slow);
     }
-    if (current === page) render(payload);   // drop replies for a page we've left, or for an account that signed out
+    // The app's saved copy, with a fresh one on its way (`update`): what the page kept from the last visit is at least as new.
+    if (method === "getPanel" && payload.updatedText && page.payload?.game && page.payload.game.id === payload.game?.id) return;
+    // Drop replies for an account that signed out. One for a page we've left is kept for the next visit.
+    if (current === page) { if (!same(page.payload, payload)) render(payload); }
+    else if (pages.get(appid) === page && payload.state !== "error") page.payload = payload;
   });
 
   let lastDoc = null, lastAppid = null, wasInFront = true;
+  // `moved`: Steam's history just changed, and the page on screen is still the one being left.
+  const followPage = (surface, moved) => {
+    const doc = surface.doc, appid = steamUI.appid(surface);
+    // A shortcut's overview can load after its page opens (Steam just started, or the game was just added).
+    if (appid !== lastAppid || doc !== lastDoc || (!current && appid && steamUI.isShortcut(appid))) {
+      const leaving = moved && lastAppid && doc === lastDoc ? steamUI.panelHost(doc, surface.bpm) : null;
+      lastDoc?.querySelectorAll?.("[data-sra-panel]").forEach((n) => n.remove());
+      lastDoc = doc;
+      lastAppid = appid;
+      removePanel();
+      closeOverlay?.();
+      current = null;
+      if (!appid || !steamUI.isShortcut(appid)) return;
+      const seen = pages.get(appid), page = current = { appid, bpm: surface.bpm, shortcut: seen?.shortcut ?? null, payload: seen?.payload ?? null, leaving,
+        lb: seen?.lb?.sets ? { seen: seen.lb.key ?? seen.lb.seen, sets: seen.lb.sets } : null,
+        community: seen?.community ? { gameId: seen.community.gameId, data: seen.community.data } : null,
+        ps3: seen?.ps3 ? Object.assign(seen.ps3, { asked: false }) : null };
+      pages.set(appid, page);
+      if (leaving) setTimeout(() => { page.leaving = null; }, 400);  // in case a Steam update hides whose it is
+      if (page.payload) render(page.payload);
+      load(appid, "getPanel");
+    } else if (current?.payload && current.payload.state !== "hidden" && !/\/achievements\//.test(surface.route)) {
+      // Steam re-rendered the page and dropped our node, Big Picture switched tabs, or the reply came before the page had drawn.
+      // Not on Steam's achievements page, which takes the game page's place in Big Picture.
+      const host = steamUI.panelHost(doc, current.bpm);
+      if (host && !isLeaving(host) && (current.nodes?.some((n) => !n.isConnected)
+        || (current.bpm ? current.tab !== bpmTab(doc) : !current.nodes?.length || (current.partial && pageDrawn(doc))))) render(current.payload);
+    }
+  };
+  // Steam's history says when the page changes, up to half a second before the tick would see it. Steam draws the new page a moment
+  // later: for a second, each frame looks whether it's there.
+  let watched = null, unwatch = null, settling = 0;
+  const settle = () => {
+    const mine = ++settling, until = Date.now() + 1000;
+    const look = safe(() => {
+      if (mine !== settling) return;
+      if (Date.now() < until) setTimeout(look, 16);
+      const surface = steamUI.surface();
+      if (surface) followPage(surface);
+    });
+    setTimeout(look, 16);
+  };
+  const watchHistory = (history) => {
+    if (history === watched) return;
+    unwatch?.();
+    watched = history;
+    unwatch = history?.listen?.(safe(() => {
+      const surface = steamUI.surface();
+      if (surface?.history !== history) return;
+      settle();
+      followPage(surface, true);
+    }));
+  };
   // Every 500 ms, each on its own: a Steam update that breaks one part must not take the others, or the buttons, with it.
   const parts = [hookOverviews, () => {
     // The library waits for the playtimes: both identify every ROM, and the second time comes from the app's cache.
@@ -3676,21 +3775,8 @@
     const inFront = !!doc.hasFocus?.();
     if (inFront && !wasInFront && appid === lastAppid && isPS3(current?.payload)) load(appid, "getPanel");
     wasInFront = inFront;
-    // A shortcut's overview can load after its page opens (Steam just started, or the game was just added).
-    if (appid !== lastAppid || doc !== lastDoc || (!current && appid && steamUI.isShortcut(appid))) {
-      lastDoc?.querySelectorAll?.("[data-sra-panel]").forEach((n) => n.remove());
-      lastDoc = doc;
-      lastAppid = appid;
-      removePanel();
-      closeOverlay?.();
-      current = appid && steamUI.isShortcut(appid) ? { appid, bpm: surface.bpm, shortcut: null, payload: null } : null;
-      if (current) load(appid, "getPanel");
-    } else if (current?.payload && current.payload.state !== "hidden" && !/\/achievements\//.test(surface.route)
-      && (current.nodes?.some((n) => !n.isConnected) || (current.bpm ? current.tab !== bpmTab(doc) : !current.nodes?.length))) {
-      // Steam re-rendered the page and dropped our node, Big Picture switched tabs, or the reply came before the page had drawn.
-      // Not on Steam's achievements page, which takes the game page's place in Big Picture.
-      render(current.payload);
-    }
+    watchHistory(surface.history);
+    followPage(surface);
   }, () => {
     if (pendingOpen && desktopDoc()) { const open = pendingOpen; pendingOpen = null; open(); }
   }].map(safe);
@@ -3855,12 +3941,15 @@
     // A background refresh can arrive after "Wrong game?" picked a different game: only accept the game on screen.
     update: safe((msg) => {
       if (!appStore.m_mapApps.has(msg.appid)) return;  // removed or installed in the meantime
+      const page = pages.get(msg.appid);
+      if (page?.payload?.game && msg.payload.game?.id !== page.payload.game.id) return;
       if (msg.appid !== current?.appid) return feedSteam(msg.appid, msg.payload);  // a game playing with its page closed
-      if (current.payload?.game && msg.payload.game?.id !== current.payload.game.id) return;
-      render(msg.payload);
+      if (!same(current.payload, msg.payload)) render(msg.payload);
     }),
     dispose: safe(() => {
       clearInterval(interval);
+      unwatch?.();
+      settling++;
       clearInterval(playtimeInterval);
       clearTimeout(playtimeRetry);
       clearInterval(unlockInterval);
