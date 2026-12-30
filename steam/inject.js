@@ -200,6 +200,7 @@
     edits: new Map(),    // Add Games row → what the user changed before adding it (see `dressGame`); kept while Steam runs
     matches: new Map(),  // title or SteamGridDB id → promise of { game, images }
     empty: new Set(stored(ARTWORK_EMPTY_KEY)),  // "appid:kind" the user chose to leave empty
+    noIcon: new Set(),   // appids whose icon file is gone or was never set, as of the last "Get missing artwork"
     queue: [], workers: 0,
   };
   // Images made from a PS3 game's own files: SteamGridDB's take their place when the user asks for artwork.
@@ -311,6 +312,7 @@
       return;
     }
     SteamClient.Apps.SetShortcutIcon(appid, art.iconPath);
+    artwork.noIcon.delete(appid);
     // Steam reads the file only when it starts: until then, show it from here.
     const overview = appStore.GetAppOverviewByAppID(appid);
     if (overview && art.icon) { overview.icon_data = art.icon; overview.icon_data_format = "png"; }
@@ -343,8 +345,12 @@
     for (const kind of kinds) if (!missing.includes(kind)) markOwn(appid, kind, false);
     return missing;
   };
-  // The places Steam has nothing for and the user didn't leave empty. Not the icon: Steam always shows one, the emulator's at least.
-  const missingArt = (appid) => { const has = artOf(appid); return Object.keys(ART_TYPES).filter((kind) => has && (!has[kind] || isOwnArt(appid, kind, has[kind])) && !artwork.empty.has(`${appid}:${kind}`)); };
+  // The places Steam has nothing for and the user didn't leave empty. Steam can still show an icon whose file is gone, or the emulator's: the app looks (`noIcon`).
+  const missingArt = (appid) => {
+    const has = artOf(appid);
+    return ART_KINDS.map(([kind]) => kind).filter((kind) => has && !artwork.empty.has(`${appid}:${kind}`)
+      && (kind === "icon" ? artwork.noIcon.has(appid) : !has[kind] || isOwnArt(appid, kind, has[kind])));
+  };
   // Gives a game just added its sort name and images. `edit`, all optional: { name, sortName, game: { id, name, year }, art: { kind: pick or null } }.
   // Returns { missing: kinds without an image, error: why, if something failed }.
   const dressGame = async (appid, title, edit = {}) => {
@@ -2799,7 +2805,10 @@
       selected?.row.focus();
       if (edit) choose(edit, true);
     };
-    const confirmDownload = () => {
+    const confirmDownload = safe(async () => {
+      // Without an answer (the app isn't running, say) the icons are left alone.
+      artwork.noIcon = new Set(await call("missingIcons", { appids: st.items.filter((it) => it.appid).map((it) => it.appid) }).catch(() => []));
+      if (!node.isConnected || resumeGames) return;
       const items = st.items.filter((it) => it.appid && missingArt(it.appid).some((k) => it.edit.art?.[k] === undefined));
       const confirm = primary("Download", () => run(items, true));
       confirm.disabled = !items.length;
@@ -2807,7 +2816,7 @@
         "Your existing images and anything you left empty will stay as they are."], button("Cancel", () => returnToList()), confirm);
       view.sraBack = () => { returnToList(); return true; };
       confirm.focus();
-    };
+    });
     const confirmRemove = (it) => {
       // Its achievements are followed through its Steam entry while it runs.
       const running = () => (SteamUIStore.RunningApps ?? []).some((a) => a.appid === it.appid);

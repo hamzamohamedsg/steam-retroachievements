@@ -320,3 +320,22 @@ private func object(_ h: BridgeHandler, _ method: String, _ params: String) asyn
     let saved = try await object(artBridge(gridDB()), "saveArtworkIcon", #"{"appid":9,"data":"\#(ok["data"] as! String)"}"#)
     #expect(try Data(contentsOf: URL(fileURLWithPath: try #require(saved["iconPath"] as? String))) == Data(contentsOf: png))
 }
+
+// "Get missing artwork" also restores icons: uninstalling deletes the files the games in Steam point to.
+@Test func missingIconsAreFoundInSteamsShortcuts() async throws {
+    let dir = tempDir(), file = dir.appendingPathComponent("shortcuts.vdf"), kept = dir.appendingPathComponent("kept ü.png")
+    try Data("png".utf8).write(to: kept)
+    let icons: [(appid: UInt32, icon: String)] = [(3_400_669_316, dir.appendingPathComponent("gone.png").path), (2, kept.path), (3, "\"\(kept.path)\""), (4, ""), (5, "retroarch")]
+    var whole = Data("\0shortcuts\0".utf8)
+    for (i, game) in icons.enumerated() {
+        whole += Data("\0\(i)\0\u{2}appid\0".utf8)
+        whole += (0..<4).map { UInt8(truncatingIfNeeded: game.appid >> ($0 * 8)) }
+        whole += Data("\u{1}AppName\0Game \(i)\0\u{1}icon\0\(game.icon)\0\0tags\0\u{1}0\0RPG\0\u{8}\u{8}".utf8)
+    }
+    whole += [8, 8]
+    try whole.write(to: file)
+    let handler = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, shortcutFiles: { [dir.appendingPathComponent("none.vdf"), file] })
+    let out = try await handler.handle(method: "missingIcons", params: Data(#"{"appids":[3400669316,2,3,4,5,99]}"#.utf8))
+    #expect(try JSONDecoder().decode([UInt32].self, from: out) == [3_400_669_316, 4])
+    for cut in 0..<whole.count { #expect(SteamShortcuts.icons(in: whole.prefix(cut)).count <= 5) }  // a file cut short doesn't crash
+}

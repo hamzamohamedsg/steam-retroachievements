@@ -96,15 +96,16 @@ public final class BridgeHandler: BridgeHandling {
     let rpcs3: any HTTPTransport
     let logFile: URL?
     let home: String
+    let shortcutFiles: @Sendable () -> [URL]
     let monitor = RPCS3Monitor()
     let ps3Titles = PS3Titles()
 
     public init(services: @escaping @Sendable () async -> Services?, actions: BridgeActions, push: @escaping @Sendable (String) async -> Void,
                 installed: @escaping @Sendable () -> Installed = { .detect() }, hasher: any Fingerprinting = RomHasher(), folderFile: URL? = nil,
                 artwork: SteamGridDB = SteamGridDB(), logFile: URL? = nil, home: String = FileManager.default.homeDirectoryForCurrentUser.path,
-                rpcs3: any HTTPTransport = URLSessionTransport()) {
+                rpcs3: any HTTPTransport = URLSessionTransport(), shortcutFiles: @escaping @Sendable () -> [URL] = { SteamShortcuts.files }) {
         self.services = services; self.actions = actions; self.push = push; self.installed = installed; self.hasher = hasher
-        self.folderFile = folderFile; self.artwork = artwork; self.logFile = logFile; self.home = home; self.rpcs3 = rpcs3
+        self.folderFile = folderFile; self.artwork = artwork; self.logFile = logFile; self.home = home; self.rpcs3 = rpcs3; self.shortcutFiles = shortcutFiles
         for (e, path) in savedEmulators() { EmulatorLaunch.remember(e, at: path) }
     }
 
@@ -178,6 +179,7 @@ public final class BridgeHandler: BridgeHandling {
     struct ArtworkFileParams: Decodable { var kind: String }
     /// All nil when the user cancelled.
     struct ArtworkFileResult: Encodable { var name, ext, data, error: String? }
+    struct MissingIconsParams: Decodable { var appids: [UInt32] }
     struct ArtworkIconParams: Decodable { var appid: UInt32; var data: Data }
     struct DiagnosticsParams: Decodable { var steamBuild: Int? }
     struct LeaderboardsParams: Decodable { var gameIds: [Int]; var fresh: Bool? }
@@ -356,6 +358,8 @@ public final class BridgeHandler: BridgeHandling {
             let p = try d.decode(ArtworkIconParams.self, from: params)
             guard SteamGridDB.imageType(p.data) == "png", p.data.count <= SteamGridDB.maxImageBytes else { throw RAError.decoding }
             return try encode(result([], icon: p.data, appid: p.appid))
+        case "missingIcons":
+            return try encode(SteamShortcuts.missingIcons(try d.decode(MissingIconsParams.self, from: params).appids, files: shortcutFiles()))
         case "artworkSearch":
             return try encode(try await artwork.search(try d.decode(ArtworkSearchParams.self, from: params).query))
         case "artworkOptions":
