@@ -2403,8 +2403,7 @@
       const uninstall = el(doc, "div", { class: "sra-actions" });
       const ask = () => uninstall.replaceChildren(
         el(doc, "span", { class: "sra-muted" }, "This turns off Steam's debug switch and deletes your saved sign-in and cached data. On a Mac it also moves the app to the Trash; elsewhere, delete the program's folder afterwards. Games it added stay in your library. Restart Steam when it's done."),
-        el(doc, "button", { class: "sra-btn sra-danger", onclick: async () => { await call("uninstall"); indexedDB.deleteDatabase(LIBRARY_EDITS_DB); window.__sra.dispose();
-          Object.keys(localStorage).filter((name) => name.startsWith("sra-")).forEach((name) => localStorage.removeItem(name)); } }, "Uninstall"),
+        el(doc, "button", { class: "sra-btn sra-danger", onclick: async () => { await call("uninstall"); window.__sra.uninstall(); } }, "Uninstall"),
         el(doc, "button", { class: "sra-link", onclick: () => reset() }, "Cancel"));
       const reset = () => uninstall.replaceChildren(el(doc, "button", { class: "sra-btn", onclick: ask }, "Uninstall…"));
       reset();
@@ -3880,6 +3879,12 @@
       for (const p of pending.values()) clearTimeout(p.timer);
       pending.clear();
     }),
+    // For Uninstall… in the dialog here and in the menu bar or tray: also deletes what's saved in Steam's own storage.
+    uninstall: () => {
+      indexedDB.deleteDatabase(LIBRARY_EDITS_DB);
+      window.__sra.dispose();
+      Object.keys(localStorage).filter((name) => name.startsWith("sra-")).forEach((name) => localStorage.removeItem(name));
+    },
     listShortcuts,
     addShortcuts,
     openSettings: () => { pendingOpen = openSettings; },

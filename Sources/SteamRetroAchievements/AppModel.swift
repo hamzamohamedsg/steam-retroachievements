@@ -276,7 +276,7 @@ import WinSDK
     #else
     /// Uninstall… in the menu bar or tray, which asked first. It works without Steam, where the Settings dialog can't be reached.
     func uninstallFromMenu() async {
-        await run("window.__sra?.dispose()")  // Steam's dialog does this itself; without a connection it fails at once
+        await run("window.__sra?.uninstall()")  // Steam's dialog does this itself; without a connection it fails at once
         let left = removeEverything()
         let list = "Delete these yourself:\n- \(left.joined(separator: "\n- "))"
         #if os(macOS)
