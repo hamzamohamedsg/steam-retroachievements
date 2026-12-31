@@ -156,6 +156,7 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 - **Which trophies are a game's:** the set named in the game's own `TROPDIR` folder, never a guess from its title. There's no **Wrong game?** for PS3 games because there's nothing to match.
 - **Progress is all trophies**, DLC groups included. The Platinum only needs the base game, so its trophy can show next to less than 100%.
 - **Trophies instead of words:** each trophy's grade is its bronze, silver, gold or platinum icon, on the game page, Steam's achievements page and the pop-ups. Where Steam shows its own badge or trophy for a complete game, a PS3 game shows the Platinum.
+- **Prefer achievements?** Turn on **Show trophies as Steam achievements** in **Settings → PlayStation 3**, and PS3 games look and read like your Steam games: no grades, and Steam's own badge once everything is earned. It's off at first and changes nothing in RPCS3.
 - **Hidden trophies** keep their name, description and picture hidden until you earn them.
 - **Pop-ups** come from trophies earned while the game runs from Steam. On macOS that's a game added here: RPCS3's own Steam shortcut there only opens RPCS3, so Steam doesn't know the game is running. Ones that arrive in RPCS3 some other way, such as a sync or a restored save, show up without a pop-up.
 - A trophy without a saved date counts, but has no day in the activity feed.

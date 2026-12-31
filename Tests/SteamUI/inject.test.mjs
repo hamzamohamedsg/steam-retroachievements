@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, firmwareIcons, sameLibRow, overlay };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, firmwareIcons, sameLibRow, overlay, dressIcons, hasTrophies, describe, trophyCSS };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -160,4 +160,26 @@ test("sameLibRow detects field changes without serialization overhead", () => {
   assert.equal(c.sameLibRow(a, { ...a, minutes: 51 }), false);
   assert.equal(c.sameLibRow(a, { ...a, sortName: "Chrono" }), false);
   assert.equal(c.sameLibRow(null, a), false);
+});
+
+test("PS3 games read like Steam's own only when that's switched on", async () => {
+  const panel = () => ({ provider: "rpcs3", summary: { text: "1/8 trophies (12%)", percent: 12 }, notice: "1 of this game's 2 trophy sets can't be read, so its trophies aren't shown.", achievements: [
+    { title: "All done", description: "Obtained all trophies.", grade: "Platinum", unlocked: true, badgeURL: "", rarityText: "About 4% of players have this trophy (estimate)" },
+    { title: "Hidden trophy", description: "Earn this trophy to reveal its details.", grade: "Bronze", unlocked: false, badgeURL: "" },
+    ...Array.from({ length: 6 }, () => ({ title: "Trophy Hunter", description: "", grade: "Gold", unlocked: false, badgeURL: "" }))] });
+  const off = client(), as = await off.dressIcons(panel());
+  assert.equal(as.summary.text, "1/8 trophies (12%)");
+  assert.equal(as.achievements[1].title, "Hidden trophy");
+  assert.ok(off.hasTrophies(as) && off.trophyCSS().includes("#platinum"));
+
+  const on = client(new Map([["sra-ps3-steam-style", "1"]])), p = await on.dressIcons(panel());
+  assert.equal(p.summary.text, "1/8 achievements (13%)");  // as Steam rounds it on its own page
+  assert.equal(p.notice, "1 of this game's 2 achievement sets can't be read, so its achievements aren't shown.");
+  assert.equal(p.achievements[0].rarityText, "About 4% of players have this achievement (estimate)");
+  assert.equal(p.achievements[0].description, "Obtained all trophies.");  // the game's own words stay
+  assert.equal(p.achievements[1].title, "Hidden achievement");
+  assert.equal(p.achievements[1].description, "Earn this achievement to reveal its details.");
+  assert.equal(p.achievements[2].title, "Trophy Hunter");
+  assert.equal(on.describe(p.achievements[0]), "Obtained all trophies.");  // and no points
+  assert.ok(!on.hasTrophies(p) && on.trophyCSS() === "");
 });
