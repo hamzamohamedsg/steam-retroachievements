@@ -4,6 +4,7 @@ extension BridgeHandler {
     struct RecompOptions: Encodable { var path: String }
     struct LocalPoll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
     struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: String }
+    struct RecompNameRow: Encodable, Equatable { var appid: UInt32; var gameName, recompName, cleanName: String }
 
     func isRecomp(_ shortcut: ShortcutInfo) -> Bool {
         RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment) != nil
@@ -25,7 +26,149 @@ extension BridgeHandler {
                 return RecompOptions(path: match.dataDirectory.path)
             }
         }
-        return nil
+        // A Flatpak or a portable copy, before any of its games are in Steam.
+        return RecompLauncher.detect(home: home, env: environment).first { RecompLauncher.isFolder($0.dataDirectory) }
+            .map { RecompOptions(path: $0.dataDirectory.path) }
+    }
+
+    func recompRows(shortcuts: [ShortcutLine],
+                    applicationsDirectories: [URL]? = nil,
+                    systemDirectories: [String]? = nil,
+                    optDirectory: URL = URL(fileURLWithPath: "/opt"),
+                    flatpakRoots: [URL]? = nil,
+                    isExecutable: ((String) -> Bool)? = nil) async -> [ScanRow] {
+        var sources = [(dataDirectory: URL, target: RecompLauncher.LaunchTarget?)]()
+        var indexByFolder = [String: Int]()
+        func record(_ dataDirectory: URL, _ target: RecompLauncher.LaunchTarget?) {
+            let key = RecompLauncher.folderKey(dataDirectory)
+            if let idx = indexByFolder[key] {
+                if sources[idx].target == nil, let target { sources[idx].target = target }
+            } else if RecompLauncher.isFolder(dataDirectory) {
+                indexByFolder[key] = sources.count
+                sources.append((dataDirectory, target))
+            }
+        }
+        var existing = [String: ShortcutLine]()
+        var folderInSteam = [String: String]()  // by game id
+        for line in shortcuts {
+            guard let match = RecompLauncher.parse(exe: line.exe, launchOptions: line.launchOptions, home: home, env: environment) else { continue }
+            let live = match.target.flatMap { RecompLauncher.targetExists($0, home: home, flatpakRoots: flatpakRoots) ? $0 : nil }
+            record(match.dataDirectory, live)
+            let folder = RecompLauncher.folderKey(match.dataDirectory), gameKey = folder + "\0" + match.id
+            if RecompLauncher.isFolder(match.dataDirectory), folderInSteam[match.id] == nil { folderInSteam[match.id] = folder }
+            if existing[gameKey] == nil { existing[gameKey] = line }
+        }
+        for found in RecompLauncher.detect(home: home, env: environment, applicationsDirectories: applicationsDirectories,
+                                           systemDirectories: systemDirectories, optDirectory: optDirectory,
+                                           flatpakRoots: flatpakRoots, isExecutable: isExecutable) {
+            record(found.dataDirectory, found.target)
+        }
+        if let fallback = RecompLauncher.defaultDataDirectory(home: home, env: environment) {
+            record(fallback, nil)
+        }
+
+        var loaded = [(source: (dataDirectory: URL, target: RecompLauncher.LaunchTarget?), folderKey: String, games: [RecompLauncher.LibraryGame])]()
+        var seen = Set<String>()
+        for source in sources {
+            let libURL = source.dataDirectory.appendingPathComponent("library.json")
+            await RecompLauncher.waitUntilSettled { [libURL.path: LocalFile.modified(libURL.path)] }
+            loaded.append((source, RecompLauncher.folderKey(source.dataDirectory), RecompLauncher.loadLibrary(in: source.dataDirectory)))
+        }
+        // The same game in a second launcher's folder: listed once, the copy that's in Steam first.
+        for pass in [true, false] {
+            for i in loaded.indices {
+                let folder = loaded[i].folderKey
+                loaded[i].games.removeAll { (folderInSteam[$0.id] == folder) == pass && !seen.insert($0.id).inserted }
+            }
+        }
+        let allGames = loaded.flatMap(\.games)
+        let realNames = await RecompNames.resolve(games: allGames, cache: cache, transport: rpcs3)
+
+        var rows = [ScanRow]()
+        for entry in loaded {
+            let source = entry.source
+            let folderKey = entry.folderKey
+            var settledAchievements = false
+            for game in entry.games {
+                let line = existing[folderKey + "\0" + game.id]
+                let provider = RecompAchievements(dataDirectory: source.dataDirectory, gameID: game.id, title: game.name)
+                if !settledAchievements {
+                    await provider.settled()
+                    settledAchievements = true
+                }
+                let panel = provider.panel(provider.snapshot(), artwork: false)
+                let console = panel.game.flatMap { $0.consoleName.isEmpty ? nil : $0.consoleName } ?? "PC"
+                let status = line != nil ? "alreadyInSteam" : source.target == nil ? "noEmulator" : "ready"
+                let statusText: String
+                if status == "noEmulator" {
+                    statusText = "Couldn\u{2019}t find RecompLauncher. Add this game to Steam from RecompLauncher itself."
+                } else if panel.state == "matched" {
+                    let unlocked = panel.achievements.filter(\.unlocked).count
+                    statusText = "RecompLauncher · \(unlocked) of \(panel.achievements.count) achievements"
+                } else {
+                    statusText = "RecompLauncher"
+                }
+                let resolvedName = realNames[game.id] ?? game.name
+                let title = line?.name.flatMap { $0.isEmpty ? nil : $0 } ?? resolvedName
+                rows.append(ScanRow(id: "recomp:\(game.id)", title: title, folder: game.path, status: status,
+                                    statusText: statusText, consoleId: nil, consoleName: console, emulator: "recomp",
+                                    emulatorChoices: [.init(id: "recomp", name: "RecompLauncher")],
+                                    shortcut: status == "ready" ? source.target.map { RecompLauncher.shortcut(for: game.id, name: resolvedName, target: $0) } : nil,
+                                    appid: line?.appid, artTitle: resolvedName, gameName: resolvedName, recompName: game.name))
+            }
+        }
+        return rows.sorted { ($0.title, $0.id) < ($1.title, $1.id) }
+    }
+
+    func recompNames(_ shortcuts: [ShortcutInfo]) async -> [RecompNameRow] {
+        var libraryByFolder = [String: [String: RecompLauncher.LibraryGame]]()
+        var matched = [(appid: UInt32, folderKey: String, game: RecompLauncher.LibraryGame)]()
+        for shortcut in shortcuts {
+            guard let match = RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment),
+                  RecompLauncher.isFolder(match.dataDirectory) else { continue }
+            let key = RecompLauncher.folderKey(match.dataDirectory)
+            if libraryByFolder[key] == nil {
+                let libURL = match.dataDirectory.appendingPathComponent("library.json")
+                await RecompLauncher.waitUntilSettled { [libURL.path: LocalFile.modified(libURL.path)] }
+                let games = RecompLauncher.loadLibrary(in: match.dataDirectory)
+                libraryByFolder[key] = Dictionary(games.map { ($0.id, $0) }) { first, _ in first }
+            }
+            if let game = libraryByFolder[key]?[match.id] {
+                matched.append((shortcut.appid, key, game))
+            }
+        }
+        guard !matched.isEmpty else { return [] }
+        // Key by folder + id so two launchers sharing a game id stay distinct.
+        let keyed = matched.map { item in
+            RecompLauncher.LibraryGame(id: item.folderKey + "\0" + item.game.id, name: item.game.name, path: item.game.path,
+                                       game: item.game.game, releaseGames: item.game.releaseGames, repo: item.game.repo)
+        }
+        var seen = Set<String>()
+        let unique = keyed.filter { seen.insert($0.id).inserted }
+        let resolved = await RecompNames.resolve(games: unique, cache: cache, transport: rpcs3)
+        return zip(matched, keyed).map { item, k in
+            RecompNameRow(appid: item.appid, gameName: resolved[k.id] ?? item.game.name, recompName: item.game.name,
+                          cleanName: RecompNames.fallback(item.game.name))
+        }
+    }
+
+    func recompOtherRows(shortcuts: [ShortcutLine], excluding shown: Set<UInt32>) async -> [ScanRow] {
+        var settledFolders = Set<String>()
+        var out = [ScanRow]()
+        for line in shortcuts {
+            guard let appid = line.appid, !shown.contains(appid),
+                  let match = RecompLauncher.parse(exe: line.exe, launchOptions: line.launchOptions, home: home, env: environment) else { continue }
+            let provider = RecompAchievements(dataDirectory: match.dataDirectory, gameID: match.id, title: line.name ?? match.id)
+            if settledFolders.insert(RecompLauncher.folderKey(match.dataDirectory)).inserted {
+                await provider.settled()
+            }
+            let panel = provider.panel(provider.snapshot(), artwork: false)
+            let console = panel.game.flatMap { $0.consoleName.isEmpty ? nil : $0.consoleName } ?? "PC"
+            out.append(ScanRow(id: "steam-\(appid)", title: line.name.flatMap { $0.isEmpty ? nil : $0 } ?? match.id, folder: "",
+                               status: "alreadyInSteam", statusText: "Already in Steam", consoleId: nil, consoleName: console,
+                               emulator: "recomp", emulatorChoices: [.init(id: "recomp", name: "RecompLauncher")], appid: appid))
+        }
+        return out
     }
 
     func localProgress(_ shortcuts: [ShortcutInfo]) async -> [LocalProgress] {

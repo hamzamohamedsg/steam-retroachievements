@@ -227,6 +227,24 @@
   // PS3 games can look like Steam's own: achievements, without the trophies' grades.
   const STEAM_STYLE_KEY = "sra-ps3-steam-style";
   let steamStyle = readSetting(STEAM_STYLE_KEY) === "1";
+  // RecompLauncher games use the original game's name by default; this switch goes back to the recomps' own names.
+  const RECOMP_NAMES_KEY = "sra-recomp-names";
+  let recompOwnNames = readSetting(RECOMP_NAMES_KEY) === "1";
+  let recompRenameSeq = 0, recompRenaming = null;
+  const renameRecompGames = async (ownNames) => {
+    const mine = ++recompRenameSeq;
+    const shortcuts = await listShortcuts();
+    if (!shortcuts.length || mine !== recompRenameSeq) return;
+    const byId = new Map(shortcuts.map((s) => [s.appid, s.name]));
+    const rows = await call("recompNames", { shortcuts }, 30000);
+    if (mine !== recompRenameSeq) return;
+    for (const r of rows) {
+      const to = ownNames ? r.recompName : r.gameName, now = byId.get(r.appid);
+      // Only a name this switch gave, cleanName being the one for when GitHub couldn't be asked, and only if it's still there.
+      if (!to || !now || now === to || ![ownNames ? r.gameName : r.recompName, r.cleanName].includes(now)) continue;
+      if (appStore.GetAppOverviewByAppID(r.appid)?.display_name === now) SteamClient.Apps.SetShortcutName(r.appid, to);
+    }
+  };
   const ARTWORK_ON_KEY = "sra-artwork", ARTWORK_EMPTY_KEY = "sra-artwork-empty";
   const artwork = {
     on: readSetting(ARTWORK_ON_KEY) === "1",
@@ -709,6 +727,11 @@
   .sra-menu-row { display: flex; justify-content: space-between; gap: 24px; min-width: 320px; box-sizing: border-box; }
   .sra-menu-note { padding: 10px 14px 6px; color: #8b929a; font-size: 13px; }
   .sra-missable { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 2px; background: rgba(229, 181, 13, 0.18); color: #e5b50d; font-size: 11px; line-height: 16px; }
+  .sra-progress { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .sra-progress-bar { flex: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+  .sra-progress-bar > div { height: 100%; background: #1a9fff; border-radius: 3px; }
+  .sra-progress > span { flex: none; font-size: 12px; color: #8b929b; }
+  .sra-card .sra-progress { width: 280px; max-width: 100%; }
   :has(> .sra-missable-mark) { position: relative; }
   /* Add Games and the shortcut editor share the same preview. */
   .sra-dialog.sra-desktop { width: min(1100px, 96vw); max-height: 94vh; font-size: 16px; line-height: 1.4; }
@@ -996,8 +1019,9 @@
   .sra-major .sra-news-kind { color: #289cff; font-size: 16px; font-weight: 500; line-height: 22px; }
   .sra-major .sra-news-text { color: #92a3b7; }
   .sra-feed-row { display: flex; align-items: center; gap: 14px; padding: 14px 18px; color: #8b929a; font-size: 13px; line-height: 19px; cursor: pointer; }
+  .sra-feed-row.sra-still { cursor: default; }
   .sra-feed-row + .sra-feed-row { border-top: 1px solid #ffffff0d; }
-  .sra-feed-row:not(.sra-item):hover { background: #ffffff0a; }
+  .sra-feed-row:not(.sra-item):not(.sra-still):hover { background: #ffffff0a; }
   .sra-feed-row svg { width: 32px; height: 32px; flex: none; }
   .sra-feed-row strong { display: block; color: #dcdedf; font-size: 14px; font-weight: 400; }
   .sra-feed-score { margin-left: auto; color: #dcdedf; font-size: 18px; font-weight: 300; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1050,8 +1074,9 @@
   .sra-lb-accent { color: #67c1f5; }
   .sra-lb-rows { display: flex; flex-direction: column; gap: 2px; }
   .sra-lb-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 3px; background: rgba(255, 255, 255, 0.03); cursor: pointer; transition: background 120ms ease, transform 120ms ease; }
-  .sra-lb-row:hover, .sra-lb-row:focus-visible { background: rgba(255, 255, 255, 0.09); outline: none; }
-  .sra-lb-row:active { transform: scale(0.995); }
+  .sra-lb-row:not([role="button"]) { cursor: default; }
+  .sra-lb-row[role="button"]:hover, .sra-lb-row[role="button"]:focus-visible { background: rgba(255, 255, 255, 0.09); outline: none; }
+  .sra-lb-row[role="button"]:active { transform: scale(0.995); }
   .sra-lb-row-main { flex: 1; min-width: 0; }
   .sra-lb-row-title { color: #fff; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sra-lb-row-sub { color: #8b929b; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1221,6 +1246,13 @@
   const missableTag = (doc, r) => r?.missable && el(doc, "span", { class: "sra-missable" }, "Missable");
   // Icon rows have no room for the word: a mark on the icon, and the hover card or focused card says it.
   const missableMark = (doc, r) => r?.missable && el(doc, "span", { class: "sra-missable-mark", role: "img", "aria-label": "Missable" }, "!");
+  const progOf = (r) => !r?.unlocked && r?.progress?.target > 1 ? r.progress : null;
+  const progressRow = (doc, row) => {
+    const pr = progOf(row);
+    return pr && el(doc, "div", { class: "sra-progress" },
+      el(doc, "div", { class: "sra-progress-bar" }, el(doc, "div", { style: `width: ${Math.max(0, Math.min(100, (pr.value / pr.target) * 100))}%` })),
+      el(doc, "span", { class: "sra-muted" }, `${num(pr.value)} / ${num(pr.target)}`));
+  };
   const achievementURL = (r) => r.localID ? null : `https://retroachievements.org/achievement/${r.id}`;
   // Big Picture (and the Deck's Game Mode) gets Steam's own browser: a desktop browser opened by the app wouldn't show there.
   const openRA = safe((url) => current?.bpm ? SteamClient.URL.ExecuteSteamURL(`steam://openurl/${url}`) : call("openURL", { url }));
@@ -1257,7 +1289,7 @@
         el(doc, "div", { class: c(B, "Background") }, el(doc, "div", { class: c(B, "BlurContainer") }, el(doc, "img", { src: row.badgeURL, alt: "" }))),
         el(doc, "div", { class: c(A, "TopSection") },
           el(doc, "div", { class: c(I, "AchievementIconWrapper") + " " + c(A, "TopSectionAchievementIcon", "Icon") + rareIn(row, I) }, iconIn(doc, row, I)),
-          el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, row.title), el(doc, "div", { class: c(A, "Desc") }, missableTag(doc, row), trophy(doc, row.grade), row.description))),
+          el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, row.title), el(doc, "div", { class: c(A, "Desc") }, missableTag(doc, row), trophy(doc, row.grade), row.description), progressRow(doc, row))),
         (date || points || row.rarityText) && el(doc, "div", { class: c(A, "Unlocked") }, date && el(doc, "div", {}, date),
           points && el(doc, "div", {}, points), row.rarityText && el(doc, "div", {}, row.rarityText)))));
     hoverCard = el(doc, "div", { class: c(H, "HoverPositionOuter"), popover: "manual" }, pos);
@@ -1487,14 +1519,14 @@
       // Like a Steam game: unlocks in the ACTIVITY feed, the achievements section under YOUR STUFF, other players under COMMUNITY, details and links under GAME INFO.
       const tab = bpmTab(doc), p = payload, S = steamUI.classes("SeekTarget", "SpotlightLeftColumn").SeekTarget;
       const nodes = (tab === 0 ? [p.game ? activitySection(doc, p) : messageSection(doc, p)]
-        : tab === 1 ? [p.summary ? bpmStuff(doc, p) : messageSection(doc, p), current.lb?.sets?.length && bpmLeaderboards(doc, current.lb.sets)]
+        : tab === 1 ? [p.summary ? bpmStuff(doc, p) : messageSection(doc, p), boardSets(p).length && bpmLeaderboards(doc, boardSets(p), p)]
         : tab === 2 ? [p.game ? bpmCommunity(doc, p) : messageSection(doc, p)]
         : tab === 3 ? [p.game && gameLinks(p).length > 0 && bpmLinks(doc, p)] : []).filter(Boolean);
       // GAME INFO: under the game's box art, where a Steam game has its links.
       ((S && host.querySelector(sel(S))) ?? host)[tab === 3 ? "append" : "prepend"](...nodes);
       current.nodes.push(...nodes, ...(tab === 3 && p.game ? bpmInfo(host, p) : []));
       current.tab = tab;
-      const items = nodes.flatMap((n) => registerNav(doc, n, navCleanups, n.querySelector(".sra-lb-card") ? { [BTN.OK]: "View Leaderboard" } : undefined));
+      const items = nodes.flatMap((n) => registerNav(doc, n, navCleanups, n.querySelector(".sra-lb-card") ? (isRecomp(p) ? {} : { [BTN.OK]: "View Leaderboard" }) : undefined));
       if (refocus >= 0) takeFocus((focusKey && items.find((n) => focusKey === (n.m_element?.sraKey ?? n.m_element?.sraURL))) || items[refocus]);  // the update rebuilt the item that had focus
       return;
     }
@@ -1503,7 +1535,8 @@
     const p = payload, main = p.game && !(isLocal(p) && p.state === "error") ? achievementsSection(doc, p) : messageSection(doc, p);
     host.prepend(main);
     current.nodes.push(main);
-    if (p.game && !isLocal(p) && current.lb?.sets?.length) { const lb = leaderboardsSection(doc, current.lb.sets); main.after(lb); current.nodes.push(lb); }
+    const sets = boardSets(p);
+    if (p.game && sets.length && !(isLocal(p) && p.state === "error")) { const lb = leaderboardsSection(doc, sets, p); main.after(lb); current.nodes.push(lb); }
     main.querySelectorAll(".sra-iconrow").forEach((w) => w.sraFit?.());  // the subset row shows every icon
     current.partial = !!p.game && !pageDrawn(doc);
     const left = p.game && steamUI.findClass(doc, "LeftColumn");
@@ -1543,7 +1576,7 @@
     for (const n of item.closest(".sra-carousel").querySelectorAll(".sra-item")) { n.classList.remove(...c(A, "Detailed").split(" ").filter(Boolean)); n.querySelector(".sra-card")?.remove(); }
     item.classList.add(...c(A, "Detailed").split(" ").filter(Boolean));
     item.append(el(item.ownerDocument, "div", { class: c(A, "AchivementCarouselItemDetails") + " sra-card" }, el(item.ownerDocument, "div", { class: c(A, "Name") }, r.title),
-      el(item.ownerDocument, "div", { class: c(A, "Description") }, missableTag(item.ownerDocument, r), trophy(item.ownerDocument, r.grade), r.description), el(item.ownerDocument, "div", { class: c(A, "Achieved") }, [mode(r), r.rarityText].filter(Boolean).join(" · "))));
+      el(item.ownerDocument, "div", { class: c(A, "Description") }, missableTag(item.ownerDocument, r), trophy(item.ownerDocument, r.grade), r.description), progressRow(item.ownerDocument, r), el(item.ownerDocument, "div", { class: c(A, "Achieved") }, [mode(r), r.rarityText].filter(Boolean).join(" · "))));
   };
   const carouselItem = (doc, r, open, big, url) => {
     const A = K.ach(), I = K.icon();
@@ -1699,8 +1732,10 @@
     const score = (b) => {
       const icon = el(doc, "span", { style: "display: contents" });
       icon.innerHTML = b.kind === "time" ? LB_TIME_SVG : LB_SCORE_SVG;
-      const row = pressable(doc, "sra-feed-row", () => bpm ? openRA(b.url) : openLeaderboards(b.id), `board:${b.id}`, icon,
-        el(doc, "div", {}, el(doc, "strong", {}, b.title), [b.mine.rank && `Rank ${rankText(b.mine.rank)}`, b.description].filter(Boolean).join(" · ")), el(doc, "div", { class: "sra-feed-score" }, b.mine.score));
+      const body = [icon, el(doc, "div", {}, el(doc, "strong", {}, b.title), [b.mine.rank && `Rank ${rankText(b.mine.rank)}`, b.description].filter(Boolean).join(" · ")), el(doc, "div", { class: "sra-feed-score" }, b.mine.score)];
+      const still = isRecomp(p) && !b.url;  // nothing to open, but the controller has to reach it
+      const row = pressable(doc, "sra-feed-row" + (still ? " sra-still" : ""), () => { if (!still) isRecomp(p) || bpm ? openRA(b.url) : openLeaderboards(b.id); }, `board:${b.id}`, ...body);
+      if (still) { row.removeAttribute("role"); if (!bpm) row.removeAttribute("tabindex"); row.sraActions = { [BTN.OK]: null }; }
       return row;
     };
 
@@ -1718,11 +1753,11 @@
       for (const rows of byDay(unlocked, (r) => r.unlockedDay)) add({ at: rows[0].unlockedAt, day: rows[0].unlockedDay }, () => did(me, hasTrophies(p) ? (rows.length === 1 ? "earned a trophy" : `earned ${rows.length} trophies`) : "achieved", items(rows.map((r) => item(r, achievementURL(r), openPage)))));
     }
     if (activity.scores) {
-      const mine = allBoards(current.lb?.sets ?? []).filter((b) => b.mineAt).sort((x, y) => y.mineAt - x.mineAt);
+      const mine = allBoards(boardSets(p)).filter((b) => b.mineAt).sort((x, y) => y.mineAt - x.mineAt);
       for (const rows of byDay(mine, (b) => b.mineDay)) add({ at: rows[0].mineAt, day: rows[0].mineDay }, () => did(me, rows.length > 1 ? `set ${rows.length} leaderboard scores` : "set a leaderboard score", el(doc, "div", { class: "sra-column" }, rows.map(score))));
     }
     if (activity.game) setsOf(p).forEach((sp) => (sp.news ?? []).filter((n) => sp === p || n.kind !== "release").forEach((n) => add(n, () => news(sp, n))));
-    const others = current.community?.data;
+    const others = isLocal(p) ? null : current.community?.data;
     if (!bpm && activity.masters) others?.masters?.slice(0, 3).forEach((x) => add(x, () => did(them(x), "mastered this game", items([item({ title: p.game.title, badgeURL: p.game.iconURL, description: everyOne }, `${RA}/user/${encodeURIComponent(x.user)}`)]))));
     if (!bpm && activity.comments) others?.comments?.slice(0, 3).forEach((x) => add(x, () => did(them(x), "commented", inColumn(pressable(doc, "sra-feed-row sra-quote", () => openRA(`${RA}/game/${p.game.id}/comments`), `comment:${x.user}:${x.at}`, el(doc, "span", {}, x.text))))));
     if (activity.news) others?.news?.forEach((n) => add(n, () => post(n)));
@@ -1843,7 +1878,7 @@
         el(doc, "div", { class: c(N, "Label") }, d.label === "Released" ? "Release Date:" : `${d.label}:`), el(doc, "div", { class: c(N, "Association") }, el(doc, "span", { class: c(N, "Name") }, d.value))))),
       el(doc, "div", { class: "sra-features", "data-sra-panel": "" },
         total > 0 && feature(hasTrophies(p) ? "Trophies" : "Achievements", '<img src="https://steamloopback.host/images/ico_achievements.png" alt="">'),
-        current.lb?.sets?.length > 0 && feature("Leaderboards", LB_SCORE_SVG),
+        boardSets(p).length > 0 && feature("Leaderboards", LB_SCORE_SVG),
         subsets > 0 && feature("Subsets", SUBSETS_SVG),
         !isLocal(p) && !p.notice && !library.games.has(current.appid) && feature("Supported ROM", ROM_SVG)),
     ];
@@ -1869,7 +1904,7 @@
   // Once per game page and game: render() draws the section from current.lb when it arrives.
   const lbFresh = new Set();  // appids with a new score since their leaderboards were fetched
   const ensureLeaderboards = (p) => {
-    if (!current || !p.game) return;
+    if (!current || !p.game || isLocal(p)) return;
     const key = lbGameIds(p).join(",");
     if (current.lb?.key === key) return;
     // The last visit's (`seen`) stay up while they're asked for again.
@@ -1883,9 +1918,25 @@
     }), (e) => { if (current?.lb === lb) current.lb = lb.sets && { seen: key, sets: lb.sets }; log("error", `leaderboards: ${e?.message ?? e}`); });  // the next draw asks again
   };
   const allBoards = (sets) => sets.flatMap((s) => s.boards.map((b) => ({ ...b, setName: s.name, gameId: s.gameId })));
+  const boardMode = (b) => b.mine?.ranked === true ? "Ranked" : b.mine?.ranked === false ? "Casual" : null;
+  const boardSub = (b) => [boardMode(b), b.mineDay].filter(Boolean).join(" · ");
+  const boardSets = (p) => isRecomp(p)
+    ? (p.boards?.length ? [{ gameId: p.game?.id, name: p.game?.title ?? "", boards: p.boards.map((b) => ({
+      id: b.id, title: b.title, description: b.description, kind: b.kind, lowerIsBetter: b.lowerIsBetter,
+      url: p.game?.raURL ?? "",
+      mine: b.score ? { score: b.score, ranked: b.ranked } : undefined,
+      mineAt: b.at, mineDay: b.day,
+    })) }] : [])
+    : (current?.lb?.sets ?? []);
+  const sortBoards = (boards, local) => local ? boards.sort((a, b) => Number(!a.mine) - Number(!b.mine)) : boards.sort((a, b) => placing(a) - placing(b));
 
-  const lbSummary = (doc, boards) => {
-    const ranked = boards.filter((b) => b.mine), best = [...ranked].sort((a, b) => placing(a) - placing(b))[0];
+  const lbSummary = (doc, boards, local = false) => {
+    const ranked = boards.filter((b) => b.mine);
+    if (local) return el(doc, "div", { class: "sra-lb-summary" },
+      el(doc, "div", { class: "sra-lb-summary-main" }, ranked.length
+        ? ["Results on ", el(doc, "strong", {}, num(ranked.length)), ` of ${num(boards.length)} leaderboard${boards.length === 1 ? "" : "s"}`]
+        : `${num(boards.length)} leaderboard${boards.length === 1 ? "" : "s"} · play the game to set a result`));
+    const best = [...ranked].sort((a, b) => placing(a) - placing(b))[0];
     return el(doc, "div", { class: "sra-lb-summary" },
       el(doc, "div", { class: "sra-lb-summary-main" }, ranked.length
         ? [el(doc, "strong", {}, `Ranked on ${ranked.length}`), ` of ${num(boards.length)} leaderboard${boards.length === 1 ? "" : "s"}`]
@@ -1896,35 +1947,51 @@
 
   // Desktop: a Steam section under the achievements, the best placings first, then the full view.
   const LB_ROWS = 4;
-  const leaderboardsSection = (doc, sets) => {
-    const D = K.details(), boards = allBoards(sets).sort((a, b) => placing(a) - placing(b));
-    const row = (b) => el(doc, "div", { class: "sra-lb-row" + (b.mine ? " sra-lb-ranked" : ""), role: "button", tabindex: "0", title: b.description,
-        onclick: () => openLeaderboards(b.id), onkeydown: (e) => { if (e.key === "Enter") openLeaderboards(b.id); } },
-      lbIcon(doc, b.kind),
-      el(doc, "div", { class: "sra-lb-row-main" }, el(doc, "div", { class: "sra-lb-row-title" }, b.title),
-        el(doc, "div", { class: "sra-lb-row-sub" }, sets.length > 1 ? `${b.setName} · ${b.description}` : b.description)),
-      b.mine
-        ? el(doc, "div", { class: "sra-lb-row-side" }, el(doc, "div", { class: "sra-lb-rank" }, rankText(b.mine.rank)),
-          el(doc, "div", { class: "sra-lb-row-sub" }, [b.mine.score, b.topPercent && `Top ${b.topPercent}%`].filter(Boolean).join(" · ")))
-        : el(doc, "div", { class: "sra-lb-row-side" }, el(doc, "div", { class: "sra-lb-record" }, b.top?.score ?? "No entries"),
-          b.top && el(doc, "div", { class: "sra-lb-row-sub" }, `Record · ${b.top.user}`)));
+  const leaderboardsSection = (doc, sets, p) => {
+    const local = isRecomp(p), D = K.details(), boards = sortBoards(allBoards(sets), local);
+    const lbKey = p?.game?.id ?? p?.game?.title ?? true, expanded = local && current?.lbExpanded === lbKey;
+    const row = (b) => {
+      const clickProps = local
+        ? (b.url ? { role: "button", tabindex: "0", onclick: () => openRA(b.url), onkeydown: (e) => { if (e.key === "Enter") openRA(b.url); } } : {})
+        : { role: "button", tabindex: "0", onclick: () => openLeaderboards(b.id), onkeydown: (e) => { if (e.key === "Enter") openLeaderboards(b.id); } };
+      const sub = local ? boardSub(b) : "";
+      return el(doc, "div", { class: "sra-lb-row" + (b.mine ? " sra-lb-ranked" : ""), title: b.description, ...clickProps },
+        lbIcon(doc, b.kind),
+        el(doc, "div", { class: "sra-lb-row-main" }, el(doc, "div", { class: "sra-lb-row-title" }, b.title),
+          el(doc, "div", { class: "sra-lb-row-sub" }, sets.length > 1 ? `${b.setName} · ${b.description}` : b.description)),
+        local
+          ? (b.mine
+            ? el(doc, "div", { class: "sra-lb-row-side" }, el(doc, "div", { class: "sra-lb-rank" }, b.mine.score), sub && el(doc, "div", { class: "sra-lb-row-sub" }, sub))
+            : el(doc, "div", { class: "sra-lb-row-side" }, el(doc, "div", { class: "sra-lb-row-sub" }, "No result yet")))
+          : b.mine
+            ? el(doc, "div", { class: "sra-lb-row-side" }, el(doc, "div", { class: "sra-lb-rank" }, rankText(b.mine.rank)),
+              el(doc, "div", { class: "sra-lb-row-sub" }, [b.mine.score, b.topPercent && `Top ${b.topPercent}%`].filter(Boolean).join(" · ")))
+            : el(doc, "div", { class: "sra-lb-row-side" }, el(doc, "div", { class: "sra-lb-record" }, b.top?.score ?? "No entries"),
+              b.top && el(doc, "div", { class: "sra-lb-row-sub" }, `Record · ${b.top.user}`)));
+    };
+    const rows = el(doc, "div", { class: "sra-lb-rows" }, (expanded ? boards : boards.slice(0, LB_ROWS)).map(row));
+    const more = local
+      ? (boards.length > LB_ROWS && !expanded && el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton,
+        onclick: () => { if (current) current.lbExpanded = lbKey; rows.append(...boards.slice(LB_ROWS).map(row)); more.remove(); } }, `Show All ${num(boards.length)} Leaderboards`))
+      : el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: () => openLeaderboards() },
+        boards.length > LB_ROWS ? `View All ${num(boards.length)} Leaderboards` : "View Leaderboards");
     return section(doc, "Leaderboards", ["AppDetailsSectionHasLabel", "RightColumnSection"],
-      el(doc, "div", { class: c(D, "Body") + " sra-lb-body" }, lbSummary(doc, boards), el(doc, "div", { class: "sra-lb-rows" }, boards.slice(0, LB_ROWS).map(row)),
-        el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: () => openLeaderboards() },
-          boards.length > LB_ROWS ? `View All ${num(boards.length)} Leaderboards` : "View Leaderboards")));
+      el(doc, "div", { class: c(D, "Body") + " sra-lb-body" }, lbSummary(doc, boards, local), rows, more));
   };
 
   // Big Picture: a row of board cards; A or X opens the board on RetroAchievements in Steam's browser.
   // A board as a card for controller rows (Big Picture's YOUR STUFF, the achievements page in Big Picture and Game Mode).
-  const lbCard = (doc, b, open) => Object.assign(el(doc, "div", { class: "Panel Focusable sra-item sra-lb-card" + (b.mine ? " sra-lb-ranked" : ""), role: "button", tabindex: "0",
-      "aria-label": b.title, onclick: open, onfocus: (e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) },
-    el(doc, "div", { class: "sra-lb-card-head" }, lbIcon(doc, b.kind), b.mine && el(doc, "span", { class: "sra-lb-rank" }, rankText(b.mine.rank))),
+  const lbCard = (doc, b, open, local = false) => Object.assign(el(doc, "div", { class: "Panel Focusable sra-item sra-lb-card" + (b.mine ? " sra-lb-ranked" : ""), role: open ? "button" : "group", tabindex: "0",
+      "aria-label": b.title, ...(open && { onclick: open }), onfocus: (e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) },
+    el(doc, "div", { class: "sra-lb-card-head" }, lbIcon(doc, b.kind), b.mine && el(doc, "span", { class: "sra-lb-rank" }, local ? b.mine.score : rankText(b.mine.rank))),
     el(doc, "div", { class: "sra-lb-row-title" }, b.title),
-    el(doc, "div", { class: "sra-lb-row-sub" }, b.mine ? [b.mine.score, b.topPercent && `Top ${b.topPercent}%`].filter(Boolean).join(" · ") : b.top ? `Record ${b.top.score} · ${b.top.user}` : "No entries yet")), { sraURL: b.url, sraBoard: b });
-  const bpmLeaderboards = (doc, sets) => {
-    const D = K.details(), boards = allBoards(sets).sort((a, b) => placing(a) - placing(b));
+    el(doc, "div", { class: "sra-lb-row-sub" }, local ? (b.mine ? boardSub(b) : "No result yet") : b.mine ? [b.mine.score, b.topPercent && `Top ${b.topPercent}%`].filter(Boolean).join(" · ") : b.top ? `Record ${b.top.score} · ${b.top.user}` : "No entries yet")),
+  // RecompLauncher's boards all open the game's page: A does, and the key tells the cards apart.
+  { sraKey: `board:${b.id}`, sraURL: (!local && b.url) || undefined, sraBoard: b, ...(local && { sraActions: b.url ? { [BTN.OK]: "View on RecompLauncher" } : {} }) });
+  const bpmLeaderboards = (doc, sets, p) => {
+    const local = isRecomp(p), D = K.details(), boards = sortBoards(allBoards(sets), local);
     return section(doc, "Leaderboards", ["AppDetailsSectionHasLabel", "RightColumnSection"],
-      el(doc, "div", { class: c(D, "Body") + " sra-lb-body" }, lbSummary(doc, boards), carousel(doc, boards.map((b) => lbCard(doc, b, () => openRA(b.url))))));
+      el(doc, "div", { class: c(D, "Body") + " sra-lb-body" }, lbSummary(doc, boards, local), carousel(doc, boards.map((b) => lbCard(doc, b, b.url ? () => openRA(b.url) : null, local)))));
   };
 
   // Steam's achievements page in Big Picture, and the same page in Game Mode's in-game menu: a strip of boards under the
@@ -1939,6 +2006,7 @@
     strip.node = null;
   };
   const stripSets = (appid) => {
+    if (current?.appid === appid && isLocal(current.payload)) return [];
     if (current?.appid === appid && current.lb?.sets) return current.lb.sets;
     const hit = stripData.get(appid);
     if (hit && !(Date.now() >= hit.retry)) return hit.sets;
@@ -2025,7 +2093,7 @@
   const openLeaderboards = safe(async (selectId) => {
     const doc = desktopDoc();
     const sets = current?.lb?.sets, p = current?.payload;
-    if (!doc || !sets?.length || !p?.game) return;
+    if (!doc || !sets?.length || !p?.game || isLocal(p)) return;
     ensureStyle(doc);
     const boards = allBoards(sets), cache = new Map();  // board id → { total, rows: Map(offset → entries) }
     const st = { filter: "all", query: "", selected: boards.find((b) => b.id === selectId) ?? [...boards].sort((a, b) => placing(a) - placing(b))[0], seq: 0 };
@@ -2332,7 +2400,8 @@
     el(doc, "button", { class: style, onclick }, icon && gameIcon(doc, icon), label);
   const gameName = (it) => it.edit.name || it.title;
   const isPS3Game = (it) => it.emulator === "rpcs3";
-  const gameFile = (it) => it.id.startsWith("rpcs3:") ? it.statusText : it.id.startsWith("steam-") ? it.folder : it.id.split(/[\\/]/).pop();
+  const isRecompGame = (it) => it.emulator === "recomp" || !!it.id?.startsWith("recomp:");
+  const gameFile = (it) => it.id.startsWith("rpcs3:") || it.id.startsWith("recomp:") ? it.statusText : it.id.startsWith("steam-") ? it.folder : it.id.split(/[\\/]/).pop();
   const fileURL = (pick) => pick?.data && `data:image/${pick.ext};base64,${pick.data}`;
   const gameImage = (it, kind) => {
     const pick = it.edit.art?.[kind];
@@ -2851,13 +2920,23 @@
           popupsState.textContent = recompPopups ? "On" : "Off";
         } });
         popups.checked = recompPopups;
-        section("recomp", "RecompLauncher", [s.recomp, recompPopups], [head(doc, "RecompLauncher"),
+        const namesState = el(doc, "span", {}, recompOwnNames ? "On" : "Off");
+        const names = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": "Use the recomps’ own names", onchange: () => {
+          recompOwnNames = names.checked;
+          saveSetting(RECOMP_NAMES_KEY, recompOwnNames ? "1" : null);
+          namesState.textContent = recompOwnNames ? "On" : "Off";
+          recompRenaming = renameRecompGames(recompOwnNames).catch((e) => log("error", `recomp names: ${e?.message ?? e}`));
+        } });
+        names.checked = recompOwnNames;
+        section("recomp", "RecompLauncher", [s.recomp, recompPopups, recompOwnNames], [head(doc, "RecompLauncher"),
           el(doc, "div", { class: "sra-muted" }, "Read locally from RecompLauncher. No RetroAchievements account required."),
           el(doc, "div", { class: "sra-line" },
             el(doc, "div", { class: "sra-row-main" }, "RecompLauncher data folder",
-              s.recomp.path && el(doc, "div", { class: "sra-muted sra-cut", title: s.recomp.path }, s.recomp.path))),
+              ...(s.recomp.path ? [el(doc, "div", { class: "sra-muted sra-cut", title: s.recomp.path }, s.recomp.path)] : []))),
           el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Show unlocks as Steam pop-ups",
-            el(doc, "div", { class: "sra-muted" }, "RecompLauncher shows its own as well.")), popupsState, popups)]);
+            el(doc, "div", { class: "sra-muted" }, "RecompLauncher shows its own as well.")), popupsState, popups),
+          el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Use the recomps’ own names",
+            el(doc, "div", { class: "sra-muted" }, "For example Super Odyssey PC Recomp instead of Super Mario Odyssey.")), namesState, names)]);
       }
       const switchError = el(doc, "div", { class: "sra-error", role: "alert" });
       const appSwitch = (title, method, on, detail) => {
@@ -3026,19 +3105,19 @@
     const choices = (it) => {
       const value = (text) => el(doc, "div", { class: "sra-value sra-cut", title: text }, text || "—");
       if (it.ra) return [value(it.consoleName), value(it.ra.total ? `${num(it.ra.unlocked)} of ${num(it.ra.total)}` : "")];
-      const consoleCell = it.status === "chooseConsole"
+      const consoleCell = !isRecompGame(it) && it.status === "chooseConsole"
         ? select("Console", [["", "Choose console…"], ...consoles.map((c) => [String(c.id), c.name])], "", (v) => {
           if (v) { st.consoleOverrides[it.folder] = Number(v); scan(); }
         }) : value(it.consoleName);
-      const emulators = it.emulatorChoices;
-      const emulatorCell = !it.appid && emulators.length > 1
+      const emulators = it.emulatorChoices ?? [];
+      const emulatorCell = !it.appid && !isRecompGame(it) && emulators.length > 1
         ? select("Emulator", emulators.map((c) => [c.id, c.name]), it.emulator ?? st.emulatorOverrides[it.consoleId], (v) => {
           st.emulatorOverrides[it.consoleId] = v; scan();
         }) : value(emulators.find((c) => c.id === it.emulator)?.name ?? emulators[0]?.name);
       return [consoleCell, emulatorCell];
     };
     const hint = (it) => it.status === "noEmulator" && el(doc, "div", { class: "sra-line sra-hint" },
-      el(doc, "span", {}, it.statusText), link("Settings", settings));
+      el(doc, "span", {}, it.statusText), !isRecompGame(it) && link("Settings", settings));
     // One stop in the list, even with a thousand rows. The active row's controls follow it.
     const activeRow = (row, active) => {
       row.setAttribute("aria-current", String(active));
@@ -3154,7 +3233,7 @@
       it.draw = () => {
         name.textContent = name.title = gameName(it);
         if (!artwork.on && it.localIcon) name.prepend(el(doc, "img", { src: it.localIcon, alt: "", style: "float:left;width:35px;height:35px;object-fit:contain;margin-right:10px" }));
-        if (it.id.startsWith("rpcs3:")) name.append(el(doc, "div", { class: "sra-muted sra-cut", title: it.statusText }, it.statusText));
+        if (it.id.startsWith("rpcs3:") || it.id.startsWith("recomp:")) name.append(el(doc, "div", { class: "sra-muted sra-cut", title: it.statusText }, it.statusText));
         box.setAttribute("aria-label", it.ra ? `Show ${gameName(it)} in Steam's library` : `Add ${gameName(it)}`);
         if (it.ra) box.checked = shown(it);
         const src = artwork.on && (it.inView || it === selected || it.match) ? gameImage(it, "grid") : undefined;
@@ -3169,7 +3248,7 @@
           } }) : gameIcon(doc, "image"));
         }
         mini.classList.toggle("sra-loading", loading && !src);
-        state.textContent = it.ra ? shown(it) ? "In library" : "Hidden" : it.status === "noEmulator" ? /^In RetroArch/.test(it.statusText) ? "Core missing" : "No emulator" : it.emulator === "rpcs3" && (!artwork.on || src) ? it.appid ? "In Steam" : "Ready" : !artwork.on ? it.statusText : it.appid ? src ? "In Steam" : "No cover"
+        state.textContent = it.ra ? shown(it) ? "In library" : "Hidden" : it.status === "noEmulator" ? isRecompGame(it) ? "Launcher missing" : /^In RetroArch/.test(it.statusText) ? "Core missing" : "No emulator" : (isPS3Game(it) || isRecompGame(it)) && (!artwork.on || src) ? it.appid ? "In Steam" : "Ready" : !artwork.on ? it.statusText : it.appid ? src ? "In Steam" : "No cover"
           : !ready ? "Choose console"
           : paused && !it.match ? "Ready" : loading ? "Loading art…" : it.failed ? "Unavailable" : missing ? "Art not found" : "Ready";
         state.classList.toggle("sra-warn", !it.appid && !it.ra && (!ready || (missing && !paused)));
@@ -3217,7 +3296,7 @@
     const filterList = (focusId, keep = false) => {
       const term = normalized(filter.value.trim()), items = [...st.items, ...playedItems()];
       listed = libraryIds();
-      visible = items.filter((it) => !term || (it.filterKey ??= normalized(`${gameName(it)} ${it.consoleName ?? ""} ${it.id} ${isPS3Game(it) ? `ps3 rpcs3 ${it.statusText} ${it.folder}` : ""}`)).includes(term));
+      visible = items.filter((it) => !term || (it.filterKey ??= normalized(`${gameName(it)} ${it.consoleName ?? ""} ${it.id} ${isPS3Game(it) ? `ps3 rpcs3 ${it.statusText} ${it.folder}` : isRecompGame(it) ? `recomp recomplauncher ${it.gameName ?? ""} ${it.recompName ?? ""} ${it.statusText ?? ""} ${it.folder ?? ""}` : ""}`)).includes(term));
       const installed = visible.filter((it) => it.appid), fresh = visible.filter((it) => !it.appid && !it.ra), missing = visible.filter((it) => it.ra);
       visible = [...fresh, ...missing, ...installed];
       for (const it of items) it.inView = false;
@@ -3333,13 +3412,18 @@
       layout.setAttribute("aria-busy", "true");
       drawFooter("Scanning…");
       try {
+        await recompRenaming;  // the switch in Settings may still be giving games their other names
         const r = await call("scanGames", { shortcuts: [...await listShortcuts(), ...st.added],
           consoleOverrides: st.consoleOverrides, emulatorOverrides: st.emulatorOverrides }, 180000);
         if (mine !== scanId || !layout.isConnected) return;
         drawFolders(r.folders);
         const old = new Map(st.items.map((it) => [it.id, it]));
-        st.items = r.items;
+        st.items = [...r.items];
         if (steamStyle) for (const it of st.items) if (isPS3Game(it)) it.statusText = asAchievements(it.statusText);
+        for (const it of st.items) if (!it.appid && it.gameName && it.recompName) it.title = recompOwnNames ? it.recompName : it.gameName;
+        const recompAt = st.items.flatMap((it, i) => it.id.startsWith("recomp:") ? [i] : []);
+        const sortedRecomp = recompAt.map((i) => st.items[i]).sort((a, b) => a.title < b.title ? -1 : a.title > b.title ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        recompAt.forEach((idx, j) => { st.items[idx] = sortedRecomp[j]; });
         for (const it of st.items) it.edit = it.appid ? old.get(it.id)?.appid === it.appid ? old.get(it.id).edit : {} : artwork.edits.get(it.id) ?? {};
         // New ones start checked; not one that was just removed from Steam.
         st.included = new Set(st.items.filter((it) => it.status === "ready" && (st.included.has(it.id) || (it.id !== removed && !["ready", "alreadyInSteam"].includes(old.get(it.id)?.status)))).map((it) => it.id));
@@ -3416,7 +3500,7 @@
       const cancel = button("Cancel", () => returnToList());
       const confirm = gameButton(doc, "Remove from Steam", () => { if (running()) return confirmRemove(it); confirm.disabled = cancel.disabled = true; node.sraBack = () => true; removeGame(it); }, "sra-btn sra-danger");
       node = small("Remove from Steam", [heading(`Remove ${gameName(it)} from Steam?`),
-        `Steam forgets the game, with the name and artwork you gave it. ${isPS3Game(it) ? "The game itself and your trophies stay in RPCS3." : "The ROM file and your RetroAchievements progress stay."}`], cancel, confirm);
+        `Steam forgets the game, with the name and artwork you gave it. ${isPS3Game(it) ? "The game itself and your trophies stay in RPCS3." : isRecompGame(it) ? "The game itself and your achievements stay in RecompLauncher." : "The ROM file and your RetroAchievements progress stay."}`], cancel, confirm);
       node.sraBack = () => { returnToList(); return true; };
       cancel.focus();
     };
@@ -3429,11 +3513,13 @@
       for (let i = 0; i < 50 && appStore.m_mapApps.has(appid); i++) await new Promise((done) => setTimeout(done, 100));
       const gone = !appStore.m_mapApps.has(appid);
       if (gone && overview) safe(() => collections.forEach((c) => c.AsDragDropCollection().RemoveApps([overview])))();
-      if (gone && isPS3Game(it)) {
+      if (gone && (isPS3Game(it) || isRecompGame(it))) {
         feedSteam(appid, null);
         forgetProgress(appid);
-        ps3Games.delete(appid);
-        for (const [kind] of ART_KINDS) markOwn(appid, kind, false);
+        if (isPS3Game(it)) {
+          ps3Games.delete(appid);
+          for (const [kind] of ART_KINDS) markOwn(appid, kind, false);
+        }
       }
       st.added = st.added.filter((s) => s.appid !== appid);
       syncLibrary();  // a game played on RetroAchievements gets its Install button back
@@ -3474,13 +3560,13 @@
             st.added.push({ ...shortcut, appid: r.appid });
             it.appid = r.appid;
             it.status = "alreadyInSteam";
-            if (!isPS3Game(it)) it.statusText = "Already in Steam";
+            if (!isPS3Game(it) && !isRecompGame(it)) it.statusText = "Already in Steam";
             st.included.delete(it.id);
             artwork.edits.delete(it.id);
             done++;
             const result = await dressGame(r.appid, text, { ...it.edit, artTitle: it.artTitle, ps3: isPS3Game(it) });
+            if (isPS3Game(it) || isRecompGame(it)) syncLocal([{ ...shortcut, appid: r.appid }]);
             if (isPS3Game(it)) {
-              syncLocal([{ ...shortcut, appid: r.appid }]);
               for (const [kind, src] of Object.entries({ icon: it.localIcon, ...it.localArt })) {
                 if (!src || it.edit.art?.[kind] !== undefined || (artwork.on && !result.missing.includes(kind))) continue;
                 const m = /^data:image\/(\w+);base64,(.*)$/s.exec(src);
@@ -3600,7 +3686,7 @@
   const describe = (r) => r.grade ? [r.group, r.description].filter(Boolean).join(" · ") : `${r.missable ? "Missable: " : ""}${r.description} (${r.points} ${r.points === 1 ? "point" : "points"})`;
   const toRows = (sp) => sp?.state !== "matched" ? [] : sp.achievements.map((r) => ({ strID: String(rowKey(r)), strName: r.title, strDescription: describe(r),
     bAchieved: r.unlocked, rtUnlocked: r.unlockedAt ?? 0, strImage: r.badgeURL, bHidden: false,
-    flMinProgress: 0, flCurrentProgress: 0, flMaxProgress: 0, flAchieved: r.rarity ?? (isLocal(sp) ? undefined : 0) }));
+    flMinProgress: 0, flCurrentProgress: progOf(r)?.value ?? 0, flMaxProgress: progOf(r)?.target ?? 0, flAchieved: r.rarity ?? (isLocal(sp) ? undefined : 0) }));
   // Steam's achievements views read three cached queries per game. A shortcut's hold Steam's empty answers: ours replace them,
   // with the subsets as achievement sets.
   const seeded = new Map();  // appid → { payload, entries: [[queryKey, data]] }
@@ -3613,12 +3699,12 @@
     const schema = { appid, language: "english", schema_hash: 1, schema_version: 1, groups: sets.map((sp, g) => ({
         id: g, name: g ? `${subsetName(sp)} subset` : "", archived: false, ispublic: true, developeronly: false, dlcappid: 0, order: g,
         achievements: sp.achievements.map((r) => ({ internal_key: rowKey(r), api_name: String(rowKey(r)), name: r.title, description: describe(r), hidden: false, archived: false,
-          icon_achieved: icon(r, false), icon_unachieved: icon(r, true), groupid: g, min_progress: 0, max_progress: 0 })) })) };
+          icon_achieved: icon(r, false), icon_unachieved: icon(r, true), groupid: g, min_progress: 0, max_progress: progOf(r)?.target ?? 0 })) })) };
     return [
       [[...key, "schema"], schema], [[...key, "schema_v2"], schema],  // the name before and since client 1797451042
       [[...key, "globalpercentages"], { percentages: Object.fromEntries(rows.filter((r) => !isLocal(p) || r.rarity != null).map((r) => [rowKey(r), r.rarity ?? 0])) }],
       [[...key, "user_achievements", steamid], { appid, steamid, schema_hash: 1,
-        achievements: Object.fromEntries(rows.map((r) => [rowKey(r), { internal_key: rowKey(r), unlocked: r.unlocked, unlock_time: r.unlockedAt ?? 0, progress: 0 }])),
+        achievements: Object.fromEntries(rows.map((r) => [rowKey(r), { internal_key: rowKey(r), unlocked: r.unlocked, unlock_time: r.unlockedAt ?? 0, progress: progOf(r)?.value ?? 0 }])),
         groups: Object.fromEntries(sets.map((sp, g) => {
           const done = earnedIn(sp), complete = done > 0 && done === sp.achievements.length;
           return [g, { groupid: g, is_achievable: true, completed_achievements: done, is_completed: complete,

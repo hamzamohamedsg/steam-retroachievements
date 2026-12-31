@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, firmwareIcons, sameLibRow, overlay, dressIcons, hasTrophies, describe, trophyCSS };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, firmwareIcons, sameLibRow, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, boardSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, cssText, ACTIVITY_PARTS, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -182,4 +182,666 @@ test("PS3 games read like Steam's own only when that's switched on", async () =>
   assert.equal(p.achievements[2].title, "Trophy Hunter");
   assert.equal(on.describe(p.achievements[0]), "Obtained all trophies.");  // and no points
   assert.ok(!on.hasTrophies(p) && on.trophyCSS() === "");
+});
+
+function makeDoc(opts = {}) {
+  const sent = [];
+  const makeNode = (tag) => {
+    const attrs = new Map(), children = [], listeners = new Map(), classes = new Set();
+    let text = "";
+    const n = {
+      tagName: String(tag).toUpperCase(), children, parentElement: null, style: {}, hidden: false, disabled: false,
+      value: "", checked: false, indeterminate: false, tabIndex: -1,
+      get textContent() { return children.length ? children.map(textOf).join("") : text; },
+      set textContent(v) { children.length = 0; text = String(v ?? ""); },
+      ownerDocument: null, isConnected: true, clientWidth: 400, scrollTop: 0, scrollHeight: 400, clientHeight: 400,
+      get className() { return [...classes].join(" "); },
+      set className(v) { classes.clear(); for (const k of String(v ?? "").split(/\s+/).filter(Boolean)) classes.add(k); },
+      classList: {
+        add: (...ks) => ks.forEach((k) => { if (k) classes.add(k); }),
+        remove: (...ks) => ks.forEach((k) => classes.delete(k)),
+        toggle: (k, force) => { const on = force ?? !classes.has(k); on ? classes.add(k) : classes.delete(k); return on; },
+        contains: (k) => classes.has(k),
+      },
+      get firstElementChild() { return children.find((c) => typeof c === "object" && c.tagName) ?? null; },
+      get lastElementChild() { return [...children].reverse().find((c) => typeof c === "object" && c.tagName) ?? null; },
+      get nextElementSibling() {
+        const siblings = n.parentElement?.children.filter((c) => typeof c === "object" && c.tagName) ?? [];
+        return siblings[siblings.indexOf(n) + 1] ?? null;
+      },
+      get previousElementSibling() {
+        const siblings = n.parentElement?.children.filter((c) => typeof c === "object" && c.tagName) ?? [];
+        return siblings[siblings.indexOf(n) - 1] ?? null;
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === "role") n.role = String(v); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener(type, fn) { (listeners.get(type) ?? listeners.set(type, []).get(type)).push(fn); },
+      removeEventListener(type, fn) { const list = listeners.get(type); if (list) listeners.set(type, list.filter((f) => f !== fn)); },
+      dispatch(type, event = {}) { for (const fn of listeners.get(type) ?? []) fn({ currentTarget: n, target: n, preventDefault() {}, stopPropagation() {}, ...event }); },
+      click() { n.dispatch("click"); },
+      append(...items) {
+        for (const item of items) {
+          const node = typeof item === "object" && item ? item : { tagName: "#TEXT", textContent: String(item), children: [], parentElement: n, matches: () => false, querySelectorAll: () => [] };
+          node.parentElement = n;
+          node.isConnected = true;
+          children.push(node);
+        }
+      },
+      prepend(...items) {
+        for (const item of items.reverse()) {
+          const node = typeof item === "object" && item ? item : { tagName: "#TEXT", textContent: String(item), children: [], parentElement: n, matches: () => false, querySelectorAll: () => [] };
+          node.parentElement = n;
+          node.isConnected = true;
+          children.unshift(node);
+        }
+      },
+      after(...items) {
+        if (!n.parentElement) return;
+        const idx = n.parentElement.children.indexOf(n);
+        items.forEach((item, i) => { item.parentElement = n.parentElement; n.parentElement.children.splice(idx + 1 + i, 0, item); });
+      },
+      before(...items) {
+        if (!n.parentElement) return;
+        const idx = n.parentElement.children.indexOf(n);
+        items.forEach((item, i) => { item.parentElement = n.parentElement; n.parentElement.children.splice(idx + i, 0, item); });
+      },
+      replaceChildren(...items) { children.length = 0; n.append(...items); },
+      remove() {
+        if (n.parentElement) {
+          const idx = n.parentElement.children.indexOf(n);
+          if (idx >= 0) n.parentElement.children.splice(idx, 1);
+        }
+        n.parentElement = null;
+        n.isConnected = false;
+      },
+      showPopover() {},
+      focus() { doc.activeElement = n; },
+      scrollIntoView() {},
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 50, bottom: 50, width: 280, height: 120 }),
+      matches(selector) {
+        return selector.split(",").some((part) => {
+          const s = part.trim();
+          if (s.startsWith(".")) return classes.has(s.slice(1).replace(/\\/g, ""));
+          if (s.startsWith("[") && s.endsWith("]")) return attrs.has(s.slice(1, -1));
+          return n.tagName === s.toUpperCase();
+        });
+      },
+      closest(selector) {
+        for (let cur = n; cur; cur = cur.parentElement) if (cur.matches?.(selector)) return cur;
+        return null;
+      },
+      querySelector(selector) { return n.querySelectorAll(selector)[0] ?? null; },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.children ?? []) {
+            if (!ch || typeof ch !== "object" || !ch.tagName) continue;
+            if (ch.matches?.(selector)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(n);
+        return out;
+      },
+      contains(target) {
+        if (target === n) return true;
+        return children.some((ch) => typeof ch === "object" && ch?.contains?.(target));
+      },
+    };
+    n.ownerDocument = doc;
+    return n;
+  };
+  const doc = {
+    activeElement: null,
+    defaultView: {
+      innerWidth: 1280, innerHeight: 800,
+      IntersectionObserver: class {
+        constructor(cb) { this.cb = cb; }
+        observe(target) { this.cb([{ target, isIntersecting: true }], this); }
+        unobserve() {} disconnect() {}
+      },
+    },
+    createElement: (tag) => makeNode(tag),
+    createElementNS: (_, tag) => makeNode(tag),
+    createTextNode: (t) => ({ tagName: "#TEXT", textContent: String(t), children: [], matches: () => false, querySelectorAll: () => [] }),
+    addEventListener() {}, removeEventListener() {},
+    querySelector: (s) => doc.body.querySelector(s) ?? doc.head.querySelector(s),
+    querySelectorAll: (s) => [...doc.head.querySelectorAll(s), ...doc.body.querySelectorAll(s)],
+    ...opts,
+  };
+  doc.head = makeNode("head");
+  doc.body = makeNode("body");
+  doc.activeElement = doc.body;
+  return { doc, makeNode, sent };
+}
+
+const textOf = (n) => {
+  if (!n) return "";
+  if (n.tagName === "#TEXT") return n.textContent;
+  return (n.children?.length ? n.children.map(textOf).join("") : n.textContent ?? "");
+};
+
+const recompPanel = (overrides = {}) => ({
+  state: "matched",
+  provider: "recomp",
+  game: { id: "rec-1", title: "Ocarina Recomp", consoleName: "N64", raURL: "https://recomplauncher.com/game/rec-1", iconURL: "icon.png", details: [] },
+  summary: { text: "1/3 achievements (33%)", percent: 33, pointsText: "10/40" },
+  achievements: [
+    { localID: "recomp:1", title: "Collector", description: "Collect 100 tokens", points: 20, unlocked: false, badgeURL: "lock.png", lockedURL: "lock.png", colour: "col.png", progress: { value: 37, target: 100 } },
+    { localID: "recomp:2", title: "Plain", description: "No progress", points: 10, unlocked: false, badgeURL: "lock2.png", lockedURL: "lock2.png", colour: "col2.png" },
+    { localID: "recomp:3", title: "Done", description: "Already earned", points: 10, unlocked: true, hardcore: true, unlockedAt: 1756600000, unlockedDay: "August 31", badgeURL: "done.png", lockedURL: "done_lock.png", colour: "done.png" },
+  ],
+  boards: [
+    { id: "b0", title: "No Result", description: "Finish fast", kind: "time", lowerIsBetter: true },
+    { id: "b1", title: "Ranked Time", description: "Any%", kind: "time", lowerIsBetter: true, score: "1:02.35", ranked: true, at: 1756600000, day: "August 31" },
+    { id: "b2", title: "Casual Score", description: "High score", kind: "score", lowerIsBetter: false, score: "12,400", ranked: false, at: 1756500000, day: "August 30" },
+    { id: "b3", title: "Unknown Mode", description: "Mystery run", kind: "score", lowerIsBetter: false, score: "55", at: 1756400000, day: "August 29" },
+  ],
+  ...overrides,
+});
+
+test("progress renders in hover card, Big Picture detail, toRows, and seedOf while leaving rows without it unchanged", () => {
+  const c = client();
+  const { doc, makeNode } = makeDoc();
+  const p = recompPanel();
+  const [withProg, withoutProg] = p.achievements;
+
+  // CSS rules for progress track and bar
+  const css = c.cssText();
+  assert.match(css, /\.sra-progress\b/);
+  assert.match(css, /\.sra-progress-bar\b/);
+  assert.match(css, /#1a9fff/);
+
+  // Hover card with progress
+  const target = makeNode("div");
+  c.showCard(doc, target, withProg);
+  const card = doc.body.querySelector(".sra-progress");
+  assert.ok(card);
+  assert.equal(textOf(card), "37 / 100");
+  assert.match(card.querySelector(".sra-progress-bar").firstElementChild.getAttribute("style"), /width:\s*37%/);
+  const cardText = textOf(doc.body.lastElementChild);
+  assert.ok(cardText.indexOf("37 / 100") < cardText.indexOf("20 points"));
+
+  // Hover card without progress
+  c.showCard(doc, target, withoutProg);
+  assert.equal(doc.body.querySelector(".sra-progress"), null);
+
+  // Big Picture opened icon detail
+  const carousel = makeNode("div");
+  carousel.className = "sra-carousel";
+  const item = makeNode("div");
+  item.className = "sra-item";
+  item.sraRow = withProg;
+  carousel.append(item);
+  c.detail(item);
+  const detailProg = item.querySelector(".sra-progress");
+  assert.ok(detailProg);
+  assert.equal(textOf(detailProg), "37 / 100");
+  item.sraRow = withoutProg;
+  c.detail(item);
+  assert.equal(item.querySelector(".sra-progress"), null);
+
+  // toRows and seedOf
+  const rows = c.toRows(p);
+  assert.equal(rows[0].flMinProgress, 0);
+  assert.equal(rows[0].flCurrentProgress, 37);
+  assert.equal(rows[0].flMaxProgress, 100);
+  assert.equal(rows[1].flMinProgress, 0);
+  assert.equal(rows[1].flCurrentProgress, 0);
+  assert.equal(rows[1].flMaxProgress, 0);
+
+  const entries = c.seedOf(42, p, "76561198000000001");
+  const schema = entries.find(([k]) => k[2] === "schema")[1];
+  const user = entries.find(([k]) => k[2] === "user_achievements")[1];
+  assert.equal(schema.groups[0].achievements[0].min_progress, 0);
+  assert.equal(schema.groups[0].achievements[0].max_progress, 100);
+  assert.equal(schema.groups[0].achievements[1].min_progress, 0);
+  assert.equal(schema.groups[0].achievements[1].max_progress, 0);
+  assert.equal(user.achievements["recomp:1"].progress, 37);
+  assert.equal(user.achievements["recomp:2"].progress, 0);
+});
+
+test("boardSets, desktop section, Big Picture card, and activity feed render Recomp results with no ranks or bridge calls", async () => {
+  const calls = [];
+  const c = client();
+  c.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") return;
+    calls.push({ method, params });
+    queueMicrotask(() => c.w.__sra.receive({ id, result: [] }));
+  };
+  const { doc } = makeDoc();
+  const p = recompPanel();
+  c.setCurrent({ appid: 99, bpm: false, payload: p, lb: { key: "stale", sets: [{ gameId: 1, name: "Stale", boards: [{ id: 9, title: "STALE" }] }] } });
+
+  // boardSets returns one set shaped like RA sets for recomp, never stale current.lb
+  const sets = c.boardSets(p);
+  assert.equal(sets.length, 1);
+  assert.equal(sets[0].name, "Ocarina Recomp");
+  assert.equal(sets[0].boards[1].url, "https://recomplauncher.com/game/rec-1");
+  assert.deepEqual({ ...sets[0].boards[1].mine }, { score: "1:02.35", ranked: true });
+  assert.deepEqual({ ...sets[0].boards[2].mine }, { score: "12,400", ranked: false });
+  assert.deepEqual({ ...sets[0].boards[3].mine }, { score: "55", ranked: undefined });
+  assert.equal(sets[0].boards[0].mine, undefined);
+  assert.equal(c.boardSets(recompPanel({ boards: undefined })).length, 0);
+
+  // No bridge calls for recomp games
+  c.ensureLeaderboards(p);
+  await c.openLeaderboards("b1");
+  assert.equal(c.stripSets(99).length, 0);
+  assert.deepEqual(calls, []);
+
+  // Desktop section: results first, summary, expand button, no button when <= LB_ROWS
+  const sec = c.leaderboardsSection(doc, sets, p);
+  assert.equal(sec.querySelector(".sra-lb-summary").textContent || textOf(sec.querySelector(".sra-lb-summary")), "Results on 3 of 4 leaderboards");
+  assert.equal(sec.querySelectorAll("button").length, 0);
+  const rowNodes = sec.querySelectorAll(".sra-lb-row");
+  assert.deepEqual(rowNodes.map((r) => textOf(r.querySelector(".sra-lb-row-title"))), ["Ranked Time", "Casual Score", "Unknown Mode", "No Result"]);
+  assert.equal(textOf(rowNodes[0].querySelector(".sra-lb-rank")), "1:02.35");
+  assert.equal(textOf(rowNodes[0].querySelector(".sra-lb-row-side").children[1]), "Ranked · August 31");
+  assert.equal(textOf(rowNodes[1].querySelector(".sra-lb-row-side").children[1]), "Casual · August 30");
+  assert.equal(textOf(rowNodes[2].querySelector(".sra-lb-row-side").children[1]), "August 29");
+  assert.equal(textOf(rowNodes[3].querySelector(".sra-lb-row-side")), "No result yet");
+  for (const r of rowNodes) {
+    assert.equal(r.getAttribute("role"), "button");
+    assert.equal(r.getAttribute("tabindex"), "0");
+    assert.doesNotMatch(textOf(r), /#|undefined|false/);
+  }
+  rowNodes[0].click();
+  assert.equal(calls.at(-1).method, "openURL");
+  assert.equal(calls.at(-1).params.url, "https://recomplauncher.com/game/rec-1");
+
+  // Empty URL: rows are not buttons
+  const noUrlPanel = recompPanel({ game: { ...p.game, raURL: "" } });
+  const noUrlSets = c.boardSets(noUrlPanel);
+  const noUrlSec = c.leaderboardsSection(doc, noUrlSets, noUrlPanel);
+  for (const r of noUrlSec.querySelectorAll(".sra-lb-row")) {
+    assert.equal(r.getAttribute("role"), null);
+    assert.equal(r.getAttribute("tabindex"), null);
+  }
+
+  // Zero results summary
+  const emptyBoards = c.boardSets(recompPanel({ boards: [{ id: "x", title: "A", description: "d", kind: "score", lowerIsBetter: false }] }));
+  assert.equal(textOf(c.lbSummary(doc, emptyBoards[0].boards, true)), "1 leaderboard · play the game to set a result");
+
+  // More than LB_ROWS: Show All button expands in place and stays expanded on redraw
+  const many = recompPanel({ boards: Array.from({ length: 12 }, (_, i) => ({ id: `m${i}`, title: `Board ${i}`, description: "", kind: "score", lowerIsBetter: false })) });
+  const manySets = c.boardSets(many);
+  const manySec = c.leaderboardsSection(doc, manySets, many);
+  assert.equal(manySec.querySelectorAll(".sra-lb-row").length, 4);
+  const showBtn = manySec.querySelector("button");
+  assert.equal(textOf(showBtn), "Show All 12 Leaderboards");
+  showBtn.click();
+  assert.equal(manySec.querySelectorAll(".sra-lb-row").length, 12);
+  assert.equal(manySec.querySelector("button"), null);
+  const redrawn = c.leaderboardsSection(doc, manySets, many);
+  assert.equal(redrawn.querySelectorAll(".sra-lb-row").length, 12);
+  assert.equal(redrawn.querySelector("button"), null);
+
+  // Big Picture cards and action hints
+  c.setCurrent({ appid: 99, bpm: true, payload: p, lb: null });
+  const bpmSec = c.bpmLeaderboards(doc, sets, p);
+  const cards = bpmSec.querySelectorAll(".sra-lb-card");
+  assert.equal(textOf(cards[0].querySelector(".sra-lb-rank")), "1:02.35");
+  assert.equal(textOf(cards[0].querySelector(".sra-lb-row-sub")), "Ranked · August 31");
+  assert.equal(textOf(cards[1].querySelector(".sra-lb-row-sub")), "Casual · August 30");
+  assert.equal(textOf(cards[2].querySelector(".sra-lb-row-sub")), "August 29");
+  assert.equal(textOf(cards[3].querySelector(".sra-lb-row-sub")), "No result yet");
+  assert.deepEqual({ ...cards[0].sraActions }, { 1: "View on RecompLauncher" });
+  const noUrlCard = c.lbCard(doc, noUrlSets[0].boards[0], null, true);
+  assert.deepEqual({ ...noUrlCard.sraActions }, {});
+  assert.equal(noUrlCard.sraURL, undefined);
+  // Check registerNav never leaks "View Leaderboard" or "View My Achievements" on Recomp cards
+  const navNodes = [];
+  const fakeTree = { CreateNode: () => { const node = { Tree: fakeTree, SetProperties(p) { this.m_Properties = p; } }; navNodes.push(node); return node; }, RegisterNavigationItem: () => () => {} };
+  const fakeRoot = { Tree: fakeTree, m_element: { contains: () => true }, m_rgChildren: [] };
+  c.w.FocusNavController = { m_rgAllContexts: [{ m_rootWindow: doc.defaultView, m_rgGamepadNavigationTrees: [{ m_Root: fakeRoot }] }] };
+  const noUrlBpmSec = c.bpmLeaderboards(doc, noUrlSets, noUrlPanel);
+  c.registerNav(doc, bpmSec, [], {});
+  const withUrlProps = navNodes.filter((n) => n.m_Properties.focusable).map((n) => n.m_Properties.actionDescriptionMap);
+  assert.deepEqual({ ...withUrlProps[0] }, { 1: "View on RecompLauncher" });
+  // Each card is told apart after a redraw, though they all open the same page; one that opens nothing isn't a button.
+  assert.equal(new Set(cards.map((card) => card.sraKey ?? card.sraURL)).size, cards.length);
+  assert.equal(noUrlCard.getAttribute("role"), "group");
+  navNodes.length = 0;
+  c.registerNav(doc, noUrlBpmSec, [], {});
+  const noUrlProps = navNodes.filter((n) => n.m_Properties.focusable).map((n) => n.m_Properties.actionDescriptionMap);
+  assert.deepEqual({ ...noUrlProps[0] }, {});
+
+  // Activity feed entries and switch
+  c.activity.scores = true;
+  const feed = c.activitySection(doc, p);
+  const feedRows = feed.querySelectorAll(".sra-feed-row");
+  assert.equal(feedRows.length, 3);
+  assert.match(textOf(feed), /set a leaderboard score/);
+  assert.equal(textOf(feedRows[0].querySelector(".sra-feed-score")), "1:02.35");
+  assert.doesNotMatch(textOf(feedRows[0]), /Rank\s+(?:#|\d)|#|undefined|false/);
+  c.activity.scores = false;
+  const hiddenFeed = c.activitySection(doc, p);
+  assert.equal(hiddenFeed.querySelectorAll(".sra-feed-row").length, 0);
+  assert.ok(c.ACTIVITY_PARTS.some(([id, label]) => id === "scores" && label === "Your leaderboard scores"));
+
+  // Feed rows with no URL are not clickable buttons
+  c.activity.scores = true;
+  const noUrlFeed = c.activitySection(doc, noUrlPanel);
+  // In Big Picture the controller still has to reach them, to scroll there.
+  for (const r of noUrlFeed.querySelectorAll(".sra-feed-row")) {
+    assert.ok(r.classList.contains("sra-item") && r.sraKey.startsWith("board:"));
+    assert.equal(r.getAttribute("role"), null);
+    assert.equal(r.sraActions[1], null);
+  }
+  c.setCurrent({ appid: 99, bpm: false, payload: noUrlPanel, lb: null });
+  for (const r of c.activitySection(doc, noUrlPanel).querySelectorAll(".sra-feed-row")) {
+    assert.equal(r.getAttribute("role"), null);
+    assert.equal(r.getAttribute("tabindex"), null);
+  }
+});
+
+test("Add Games handles RecompLauncher rows cleanly without ROM text, Settings hint, or dropdowns", async () => {
+  const c = client();
+  const { doc } = makeDoc();
+  c.artwork.on = false;
+  const sent = [];
+  const items = [
+    { id: "recomp:oot", title: "Ocarina", folder: "/games/oot", status: "ready", statusText: "RecompLauncher · 3 of 71 achievements", consoleName: "N64", emulator: "recomp", emulatorChoices: [{ id: "recomp", name: "RecompLauncher" }], shortcut: { name: "Ocarina", exe: "/apps/recomp", launchOptions: "--play oot", startDir: "/games/oot" } },
+    { id: "recomp:mm", title: "Majora", folder: "/games/mm", status: "alreadyInSteam", statusText: "RecompLauncher", consoleName: "PC", emulator: "recomp", emulatorChoices: [{ id: "recomp", name: "RecompLauncher" }], appid: 55 },
+    { id: "recomp:sm64", title: "Mario 64", folder: "/games/sm64", status: "noEmulator", statusText: "Couldn’t find RecompLauncher. Add this game to Steam from RecompLauncher itself.", consoleName: "N64", emulator: "recomp", emulatorChoices: [{ id: "recomp", name: "RecompLauncher" }] },
+  ];
+  assert.equal(c.isRecompGame(items[0]), true);
+  assert.equal(c.isPS3Game(items[0]), false);
+  assert.equal(c.gameFile(items[0]), "RecompLauncher · 3 of 71 achievements");
+
+  c.w.SteamClient.Apps.GetAllShortcuts = undefined;
+  c.w.SteamClient.Apps.RemoveShortcut = () => {};
+  c.w.collectionStore = { userCollections: [] };
+  c.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") { if (params.level === "error") console.error("SRA ERROR:", params.message); return; }
+    sent.push({ method, params });
+    const result = method === "scanGames" ? { folders: [], items }
+      : method === "localProgress" ? []
+      : [];
+    queueMicrotask(() => c.w.__sra.receive({ id, result }));
+  };
+
+  c.gamesDialog(doc);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const rows = doc.body.querySelectorAll(".sra-game");
+  assert.equal(rows.length, 3);
+  const byTitle = (t) => rows.find((r) => r.game?.title === t);
+
+  // Ready row shows statusText under name and "Ready" state
+  assert.match(textOf(byTitle("Ocarina")), /RecompLauncher · 3 of 71 achievements/);
+  assert.equal(textOf(byTitle("Ocarina").querySelector(".sra-game-state")), "Ready");
+  assert.equal(byTitle("Ocarina").querySelector("select"), null);
+
+  // Already in Steam row shows statusText and "In Steam"
+  assert.equal(textOf(byTitle("Majora").querySelector(".sra-game-state")), "In Steam");
+
+  // noEmulator row shows "Launcher missing" and hint without Settings link
+  assert.equal(textOf(byTitle("Mario 64").querySelector(".sra-game-state")), "Launcher missing");
+  const hint = byTitle("Mario 64").querySelector(".sra-hint");
+  assert.ok(hint);
+  assert.equal(hint.querySelector("button"), null);
+  assert.doesNotMatch(textOf(byTitle("Mario 64")), /\bROM\b/);
+
+  // Filter finds them by "recomp" and "recomplauncher"
+  const filter = doc.body.querySelector("input");
+  for (const term of ["recomp", "recomplauncher"]) {
+    filter.value = term;
+    filter.dispatch("input");
+    assert.equal(doc.body.querySelectorAll(".sra-game").length, 3);
+  }
+
+  // Also check adding keeps statusText and calls syncLocal (localProgress), and removing says the RecompLauncher text and clears progress
+  c.w.SteamClient.Apps.AddShortcut = () => 777;
+  c.w.SteamClient.Apps.SetShortcutName = () => {};
+  c.w.SteamClient.Apps.SetShortcutExe = () => {};
+  c.w.SteamClient.Apps.SetShortcutStartDir = () => {};
+  c.w.SteamClient.Apps.SetShortcutLaunchOptions = () => {};
+  c.w.collectionStore = { userCollections: [] };
+  c.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") { if (params.level === "error") console.error("SRA ERROR:", params.message); return; }
+    sent.push({ method, params });
+    const result = method === "scanGames" ? { folders: [], items }
+      : method === "localProgress" ? [{ appid: 777, provider: "recomp", unlocked: 3, total: 71 }]
+      : [];
+    queueMicrotask(() => c.w.__sra.receive({ id, result }));
+  };
+  const addBtn = doc.body.querySelectorAll("button").find((b) => /^Add \d+ game/.test(textOf(b)));
+  assert.ok(addBtn);
+  addBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(items[0].statusText, "RecompLauncher · 3 of 71 achievements");
+  assert.ok(sent.some((s) => s.method === "localProgress" && s.params.shortcuts?.[0]?.appid === 777));
+  assert.equal(c.progress.get(777)?.total, 71);
+
+  // Open Majora (already in Steam) and verify remove confirmation text and progress clear
+  const doneBtn = doc.body.querySelectorAll("button").find((b) => textOf(b) === "Done");
+  assert.ok(doneBtn);
+  doneBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  const majoraRow = doc.body.querySelectorAll(".sra-game").find((r) => r.game?.title === "Majora");
+  majoraRow.querySelector("button").click(); // Edit
+  const removeBtn = doc.body.querySelectorAll("button").find((b) => textOf(b) === "Remove from Steam");
+  assert.ok(removeBtn);
+  removeBtn.click();
+  assert.match(textOf(doc.body), /The game itself and your achievements stay in RecompLauncher\./);
+  assert.doesNotMatch(textOf(doc.body), /\bROM\b/);
+  c.progress.set(55, { unlocked: 1, total: 5, local: true });
+  const confirmBtn = doc.body.querySelectorAll("button").find((b) => b.classList.contains("sra-danger"));
+  confirmBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(c.progress.has(55), false);
+});
+
+test("RecompLauncher game names follow sra-recomp-names, keep artTitle, honor typed edits, and rename only exact matches on switch flip", async () => {
+  const mkItems = () => [
+    {
+      id: "recomp:odyssey", title: "Super Mario Odyssey", gameName: "Super Mario Odyssey", recompName: "Super Odyssey PC Recomp",
+      artTitle: "Super Mario Odyssey", folder: "/games/odyssey", status: "ready", statusText: "RecompLauncher", consoleName: "Switch",
+      emulator: "recomp", emulatorChoices: [{ id: "recomp", name: "RecompLauncher" }],
+      shortcut: { name: "Super Mario Odyssey", exe: "/apps/recomp", launchOptions: "--play odyssey", startDir: "/games/odyssey" },
+    },
+    {
+      id: "recomp:alpha", title: "Alpha Real", gameName: "Alpha Real", recompName: "Zeta Recomp",
+      artTitle: "Alpha Real", folder: "/games/alpha", status: "ready", statusText: "RecompLauncher", consoleName: "PC",
+      emulator: "recomp", emulatorChoices: [{ id: "recomp", name: "RecompLauncher" }],
+      shortcut: { name: "Alpha Real", exe: "/apps/recomp", launchOptions: "--play alpha", startDir: "/games/alpha" },
+    },
+    {
+      id: "recomp:existing", title: "My Custom Name", gameName: "Zelda Real", recompName: "Zelda PC Recomp",
+      artTitle: "Zelda Real", folder: "/games/zelda", status: "alreadyInSteam", statusText: "RecompLauncher", consoleName: "N64",
+      emulator: "recomp", emulatorChoices: [{ id: "recomp", name: "RecompLauncher" }], appid: 88,
+    },
+  ];
+
+  // Default mode: gameName shown, sorted by gameName, filter finds both names, art searches artTitle.
+  const storeOff = new Map();
+  const cOff = client(storeOff);
+  const { doc: docOff } = makeDoc();
+  cOff.artwork.on = true;
+  const artQueriesOff = [], addedOff = [];
+  cOff.w.collectionStore = { userCollections: [] };
+  cOff.w.SteamClient.Apps.AddShortcut = () => 900 + addedOff.length;
+  cOff.w.SteamClient.Apps.SetShortcutName = (id, name) => addedOff.push([id, name]);
+  cOff.w.SteamClient.Apps.SetShortcutExe = () => {};
+  cOff.w.SteamClient.Apps.SetShortcutStartDir = () => {};
+  cOff.w.SteamClient.Apps.SetShortcutLaunchOptions = () => {};
+  cOff.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") return;
+    if (method === "artworkMatch") artQueriesOff.push(params.title);
+    const result = method === "scanGames" ? { folders: [], items: mkItems() }
+      : method === "artworkMatch" ? { game: { id: 1, name: params.title }, images: {} }
+      : method === "autoArtwork" ? { images: [] }
+      : [];
+    queueMicrotask(() => cOff.w.__sra.receive({ id, result }));
+  };
+  cOff.gamesDialog(docOff);
+  await new Promise((r) => setTimeout(r, 30));
+  const offFresh = docOff.body.querySelectorAll(".sra-game").filter((r) => !r.game.appid);
+  assert.deepEqual(offFresh.map((r) => r.game.title), ["Alpha Real", "Super Mario Odyssey"]);
+  assert.equal(docOff.body.querySelectorAll(".sra-game").find((r) => r.game.appid === 88).game.title, "My Custom Name");
+  const filterOff = docOff.body.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === "Filter games");
+  filterOff.value = "Super Odyssey PC Recomp";
+  filterOff.dispatch("input");
+  assert.deepEqual(docOff.body.querySelectorAll(".sra-game").map((r) => r.game.id), ["recomp:odyssey"]);
+  filterOff.value = "";
+  filterOff.dispatch("input");
+  const existingOff = docOff.body.querySelectorAll(".sra-game").find((r) => r.game.appid === 88);
+  existingOff.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(artQueriesOff.includes("Super Mario Odyssey"));
+  assert.ok(artQueriesOff.includes("Zelda Real"));
+  assert.ok(!artQueriesOff.includes("Super Odyssey PC Recomp"));
+  assert.ok(!artQueriesOff.includes("My Custom Name"));
+
+  // Own-names mode: recompName shown and sorted by recompName, art still searches artTitle, typed name wins.
+  const storeOn = new Map([["sra-recomp-names", "1"]]);
+  const cOn = client(storeOn);
+  const { doc: docOn } = makeDoc();
+  cOn.artwork.on = true;
+  const artQueriesOn = [], renamedOn = [];
+  let nextId = 500;
+  cOn.w.collectionStore = { userCollections: [] };
+  cOn.w.SteamClient.Apps.AddShortcut = () => nextId++;
+  cOn.w.SteamClient.Apps.SetShortcutName = (id, name) => renamedOn.push([id, name]);
+  cOn.w.SteamClient.Apps.SetShortcutExe = () => {};
+  cOn.w.SteamClient.Apps.SetShortcutStartDir = () => {};
+  cOn.w.SteamClient.Apps.SetShortcutLaunchOptions = () => {};
+  cOn.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") return;
+    if (method === "artworkMatch") artQueriesOn.push(params.title);
+    if (method === "autoArtwork") artQueriesOn.push(params.title);
+    const result = method === "scanGames" ? { folders: [], items: mkItems() }
+      : method === "artworkMatch" ? { game: { id: 1, name: params.title }, images: {} }
+      : method === "autoArtwork" ? { images: [] }
+      : [];
+    queueMicrotask(() => cOn.w.__sra.receive({ id, result }));
+  };
+  cOn.gamesDialog(docOn);
+  await new Promise((r) => setTimeout(r, 30));
+  const onFresh = docOn.body.querySelectorAll(".sra-game").filter((r) => !r.game.appid);
+  assert.deepEqual(onFresh.map((r) => r.game.title), ["Super Odyssey PC Recomp", "Zeta Recomp"]);
+  assert.equal(docOn.body.querySelectorAll(".sra-game").find((r) => r.game.appid === 88).game.title, "My Custom Name");
+  // Filter finds the real game name too.
+  const filterOn = docOn.body.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === "Filter games");
+  filterOn.value = "Super Mario Odyssey";
+  filterOn.dispatch("input");
+  assert.deepEqual(docOn.body.querySelectorAll(".sra-game").map((r) => r.game.id), ["recomp:odyssey"]);
+  filterOn.value = "";
+  filterOn.dispatch("input");
+  // User-typed name wins on the second row; first row keeps recompName for shortcut and artTitle for art.
+  const zetaRow = docOn.body.querySelectorAll(".sra-game").find((r) => r.game.id === "recomp:alpha");
+  zetaRow.game.edit.name = "My Zeta";
+  const addBtn = docOn.body.querySelectorAll("button").find((b) => /^Add \d+ game/.test(textOf(b)));
+  addBtn.click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(renamedOn, [[500, "Super Odyssey PC Recomp"], [501, "My Zeta"]]);
+  assert.ok(artQueriesOn.includes("Super Mario Odyssey"));
+  assert.ok(artQueriesOn.includes("My Zeta"));
+  assert.ok(!artQueriesOn.includes("Super Odyssey PC Recomp"));
+  assert.ok(!artQueriesOn.includes("Zeta Recomp"));
+
+  // Settings switch: absent when s.recomp is null, shown when present; flipping renames ONLY exact automatic matches.
+  const settingsStore = new Map();
+  const cSet = client(settingsStore);
+  const { doc: setDoc } = makeDoc();
+  const setCalls = [], renamed = [];
+  let duringNames = () => {};
+  const scannedNames = [];
+  const shortcutMap = new Map([
+    [1, { appid: 1, name: "Super Mario Odyssey", exe: "/recomp", launchOptions: "--play ody" }],
+    [2, { appid: 2, name: "My Custom Odyssey", exe: "/recomp", launchOptions: "--play custom" }],
+    [3, { appid: 3, name: "Dual Pack PC Recomp", exe: "/recomp", launchOptions: "--play pack" }],
+  ]);
+  for (const [id, sc] of shortcutMap) {
+    cSet.w.appStore.m_mapApps.set(id, { appid: id, app_type: 1073741824, display_name: sc.name });
+  }
+  cSet.w.SteamClient.Apps.RegisterForAppDetails = (id, cb) => {
+    const sc = shortcutMap.get(id);
+    cb({ strDisplayName: sc.name, strShortcutExe: sc.exe, strShortcutLaunchOptions: sc.launchOptions });
+    return { unregister() {} };
+  };
+  cSet.w.SteamClient.Apps.SetShortcutName = (id, name) => {
+    renamed.push([id, name]);
+    shortcutMap.get(id).name = name;
+    cSet.w.appStore.m_mapApps.get(id).display_name = name;
+  };
+  let hasRecomp = false;
+  cSet.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") return;
+    setCalls.push(method);
+    const result = method === "settings" ? {
+      ps3: { path: "", custom: false, profiles: [], profile: "", firmware: false, consoleIcons: false },
+      recomp: hasRecomp ? { path: "/data/recomp" } : null,
+      username: null, openAtLogin: false, keepDebugPort: true, emulators: [], updateVersion: null,
+    } : method === "recompNames" ? [
+      { appid: 1, gameName: "Super Mario Odyssey", recompName: "Super Odyssey PC Recomp" },
+      { appid: 2, gameName: "Super Mario Odyssey", recompName: "Super Odyssey PC Recomp" },
+      { appid: 3, gameName: "Dual Pack PC Recomp", recompName: "Dual Pack PC Recomp" },
+      { appid: 4, gameName: "Real Fourth", recompName: "Fourth PC Recomp", cleanName: "Fourth" },
+    ] : [];
+    if (method === "recompNames") duringNames();
+    if (method === "scanGames") scannedNames.push(params.shortcuts.map((sc) => sc.name));
+    queueMicrotask(() => cSet.w.__sra.receive({ id, result }));
+  };
+  cSet.steamUI.surface = () => ({ doc: setDoc, bpm: false });
+  cSet.openSettings();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.doesNotMatch(textOf(setDoc.body), /Use the recomps’ own names/);
+  assert.equal(setCalls.includes("recompNames"), false);
+
+  hasRecomp = true;
+  cSet.openSettings();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.match(textOf(setDoc.body), /Use the recomps’ own names/);
+  assert.match(textOf(setDoc.body), /For example Super Odyssey PC Recomp instead of Super Mario Odyssey\./);
+  assert.doesNotMatch(textOf(setDoc.body), /undefined|false/);
+  // Nothing is renamed without flipping the switch.
+  assert.deepEqual(renamed, []);
+  const toggle = setDoc.body.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === "Use the recomps’ own names");
+  assert.ok(toggle);
+  toggle.checked = true;
+  toggle.dispatch("change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(settingsStore.get("sra-recomp-names"), "1");
+  assert.deepEqual(renamed, [[1, "Super Odyssey PC Recomp"]]);
+
+  // Flipping back renames only exact match of the recomp name.
+  shortcutMap.get(2).name = "Super Odyssey PC Recomp";
+  cSet.w.appStore.m_mapApps.get(2).display_name = "Super Odyssey PC Recomp";
+  toggle.checked = false;
+  toggle.dispatch("change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(settingsStore.get("sra-recomp-names"), undefined);
+  assert.deepEqual(renamed, [[1, "Super Odyssey PC Recomp"], [1, "Super Mario Odyssey"], [2, "Super Mario Odyssey"]]);
+
+  // A name given while GitHub was out of reach is still ours to change; one typed while the names were looked up isn't.
+  const setName = (id, name) => { shortcutMap.get(id).name = name; cSet.w.appStore.m_mapApps.get(id).display_name = name; };
+  shortcutMap.set(4, { appid: 4, name: "Fourth", exe: "/recomp", launchOptions: "--play fourth" });
+  cSet.w.appStore.m_mapApps.set(4, { appid: 4, app_type: 1073741824, display_name: "Fourth" });
+  renamed.length = 0;
+  duringNames = () => setName(1, "Typed Meanwhile");
+  toggle.checked = true;
+  toggle.dispatch("change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(renamed, [[2, "Super Odyssey PC Recomp"], [4, "Fourth PC Recomp"]]);
+
+  // Add Games waits for the new names before it lists what's in Steam.
+  duringNames = () => {};
+  setCalls.length = 0;
+  toggle.checked = false;
+  toggle.dispatch("change");
+  cSet.gamesDialog(setDoc);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(setCalls.indexOf("scanGames") > setCalls.indexOf("recompNames"));
+  assert.deepEqual(scannedNames.slice(0, 1).flat(), ["Typed Meanwhile", "Super Mario Odyssey", "Dual Pack PC Recomp", "Real Fourth"]);
 });

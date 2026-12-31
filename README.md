@@ -172,17 +172,19 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 
 **Setting up**
 
-1. Sign in to RecompLauncher and play the game once from it. That's when it loads the game's achievements.
-2. Add the game to Steam from RecompLauncher. A hand-made shortcut works too: Target is the RecompLauncher program and Launch Options are `--play <game id>`.
+1. Sign in to RecompLauncher, then play the game once from it or open its Achievements tab. That's when it loads the game's achievements.
+2. Add the game to Steam from **Add Games** (or from RecompLauncher). A hand-made shortcut works too: Target is the RecompLauncher program and Launch Options are `--play <game id>`.
 
 **Good to know**
 
 - **Read-only:** the app never changes RecompLauncher's files or your achievements, and never contacts its website.
+- **Game names:** games are named after the original game rather than the recomp project. When RecompLauncher doesn't list it, the app asks GitHub for the project's description once per game and remembers it for 30 days. Turn on **Use the recomps’ own names** in Settings to switch back.
 - **Ranked and Casual** are RecompLauncher's versions of hardcore and softcore. Both count toward your progress; the page also says how many are Ranked.
+- **Progress** toward locked achievements shows on the hover card, in Big Picture and on Steam's achievements page when RecompLauncher tracks it.
 - **This computer only:** achievements you earned on another one don't show, and neither does how many players have each.
 - **Icons:** achievements with one of RecompLauncher's built-in icons get this app's own drawing of it. The rest show a star, including those with their own picture.
 - **Pop-ups** come from achievements earned while the game runs from Steam. RecompLauncher shows its own as well, which can't be turned off there. To see only that one, turn off **Show unlocks as Steam pop-ups** in Settings.
-- There are no leaderboards or players' comments for these games.
+- **Leaderboards** show your own best results on the game's page, in Big Picture and in the activity feed. There are no ranks, other players or players' comments for these games.
 
 ---
 
@@ -227,7 +229,7 @@ On macOS it then moves the app to the Trash; on Linux and Windows, delete the pr
   - reads RecompLauncher's achievement files, which stay on this computer too
   - keeps your Web API key: in the macOS Keychain, on Linux in a file only your user account can read, or on Windows encrypted with your Windows account (DPAPI), so other users and other PCs can't read it. You type the key into a dialog inside Steam, so Steam's interface sees it once while you sign in.
 - The app itself opens no network ports (the one above is Steam's) and never changes anything in your Steam account. It only adds library shortcuts when you ask it to.
-- It goes online only to talk to RetroAchievements, to check GitHub for a newer release, to look up a PS3 game's forum and wiki pages on rpcs3.net (when you open its page; it sends only the game's serial, such as `BLUS31175`, and keeps the answer for a week), and, if you turn on artwork downloads or edit a game's artwork, to fetch images from SteamGridDB (it sends the games' titles). No tracking, no analytics.
+- It goes online only to talk to RetroAchievements, to check GitHub for a newer release, to look up a PS3 game's forum and wiki pages on rpcs3.net (when you open its page; it sends only the game's serial, such as `BLUS31175`, and keeps the answer for a week), to read a RecompLauncher game's project description on GitHub for its name (it sends only the project's address, once per game a month), and, if you turn on artwork downloads or edit a game's artwork, to fetch images from SteamGridDB (it sends the games' titles). No tracking, no analytics.
 
 ---
 

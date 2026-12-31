@@ -21,7 +21,7 @@ private let discFiles = ["PS3_DISC.SFB": Data([1]), "PS3_GAME/PARAM.SFO": sfo("D
 
 private func handler(_ dir: URL, rpcs3 exe: String?) -> (BridgeHandler, Installed) {
     let found = Installed(emulators: exe.map { [.rpcs3: Launcher(exe: $0)] } ?? [:], coresDirectories: [])
-    return (BridgeHandler(services: { nil }, actions: .init(), push: { _ in }, installed: { found }, folderFile: dir.appendingPathComponent("app/rom-folder.txt")), found)
+    return (BridgeHandler(services: { nil }, actions: .init(), push: { _ in }, installed: { found }, folderFile: dir.appendingPathComponent("app/rom-folder.txt"), home: dir.path), found)
 }
 
 @Test func ps3PortableDataFolderIsNextToTheProgram() throws {

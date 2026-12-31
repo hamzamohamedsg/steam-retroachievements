@@ -10,6 +10,7 @@ public struct PanelPayload: Codable, Equatable, Sendable {
     public var game: Game?
     public var summary: Summary?
     public var achievements: [Row] = []
+    public var boards: [Board]? = nil
     public var updatedText: String?
     /// One full panel per subset of the game, for the clickable subset icons; each opens like the game's own achievements view.
     public var subsets: [PanelPayload] = []
@@ -34,7 +35,24 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public init(label: String, value: String) { self.label = label; self.value = value }
     }
     public struct Summary: Codable, Equatable, Sendable { public var text, pointsText: String; public var hardcoreText, awardText: String?; public var percent: Int }
+    public struct Board: Codable, Equatable, Sendable {
+        public var id, title, description, kind: String
+        public var lowerIsBetter: Bool
+        public var score: String?
+        public var ranked: Bool?
+        public var at: Int?
+        public var day: String?
+        public init(id: String, title: String, description: String, kind: String, lowerIsBetter: Bool,
+                    score: String? = nil, ranked: Bool? = nil, at: Int? = nil, day: String? = nil) {
+            self.id = id; self.title = title; self.description = description; self.kind = kind
+            self.lowerIsBetter = lowerIsBetter; self.score = score; self.ranked = ranked; self.at = at; self.day = day
+        }
+    }
     public struct Row: Codable, Equatable, Sendable {
+        public struct Progress: Codable, Equatable, Sendable {
+            public var value, target: Int
+            public init(value: Int, target: Int) { self.value = value; self.target = target }
+        }
         public var id: Int?
         public var localID: String?
         public var title, description: String
@@ -53,6 +71,8 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var missable: Bool
         /// Built-in icon name for local sources that ship their own icons (e.g. "trophy", "trophy:blue").
         public var icon: String? = nil
+        /// Progress toward a locked RecompLauncher achievement when target > 1.
+        public var progress: Progress? = nil
     }
 
     init(state: String, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {

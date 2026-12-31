@@ -144,6 +144,8 @@ public final class BridgeHandler: BridgeHandling {
         var iconPath, backgroundPath: String?
         /// The name to look for on SteamGridDB, when it's another one than the title.
         var artTitle: String?
+        /// The real game name and the recomp project's own name (RecompLauncher rows only).
+        var gameName, recompName: String?
     }
     struct FolderRow: Encodable { var path: String; var missing: Bool }
     struct ScanResult: Encodable { var folders: [FolderRow]; var items: [ScanRow] }
@@ -242,6 +244,8 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(await configurePS3(d.decode(PS3Selection.self, from: params)))
         case "localProgress":
             return try encode(await localProgress(d.decode(PlaytimeParams.self, from: params).shortcuts))
+        case "recompNames":
+            return try encode(await recompNames(d.decode(PlaytimeParams.self, from: params).shortcuts))
         case "localPoll":
             let p = try d.decode(LocalPoll.self, from: params)
             let since = p.since.map(Date.init(timeIntervalSince1970:))
@@ -292,7 +296,7 @@ public final class BridgeHandler: BridgeHandling {
         case "installUpdate":
             return try encode(SignInResult(error: await actions.installUpdate()))
         case "scanGames":
-            return try encode(scan(try d.decode(ScanParams.self, from: params)))
+            return try encode(await scan(try d.decode(ScanParams.self, from: params)))
         case "chooseFolder":
             return try encode(PathResult(path: await actions.chooseFolder()))
         case "chooseRomFile":
@@ -584,7 +588,7 @@ public final class BridgeHandler: BridgeHandling {
         }
     }
 
-    private func scan(_ p: ScanParams) -> ScanResult {
+    private func scan(_ p: ScanParams) async -> ScanResult {
         let installed = resolvedInstalled(shortcuts: p.shortcuts).installed
         // Typed folders are a one-off; with nothing saved, the default folder is scanned.
         let folders = romFolders(p.folders ?? p.folder.map { [$0] })
@@ -601,9 +605,10 @@ public final class BridgeHandler: BridgeHandling {
         }
         let inSteam = Dictionary(launches.map { (MatchStore.key(Self.resolvePath($0.2)), $0.0) }) { a, _ in a }
         let ps3 = ps3Rows(installed, folders: folders, shortcuts: p.shortcuts)
+        let recomp = await recompRows(shortcuts: p.shortcuts)
         // An encrypted image that RPCS3 knows is already one of its games.
         let listed = Set(ps3.map { MatchStore.key(Self.resolvePath($0.folder)) })
-        let rows = ps3 + items.filter { !listed.contains(MatchStore.key($0.romPath)) }.map { item in
+        let rows = ps3 + recomp + items.filter { !listed.contains(MatchStore.key($0.romPath)) }.map { item in
             let line = inSteam[MatchStore.key(item.romPath)]
             let (status, text): (String, String) = switch line == nil ? item.status : .alreadyInSteam {
             case .ready: ("ready", "Ready")
@@ -626,7 +631,8 @@ public final class BridgeHandler: BridgeHandling {
                            status: "alreadyInSteam", statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
                            emulator: launch.emulator.rawValue, emulatorChoices: [Choice(id: launch.emulator.rawValue, name: launch.emulator.displayName)], appid: appid)
         }
-        return ScanResult(folders: folders, items: rows + others)
+        let recompOthers = await recompOtherRows(shortcuts: p.shortcuts, excluding: shown.union(others.compactMap(\.appid)))
+        return ScanResult(folders: folders, items: rows + others + recompOthers)
     }
 
     private func romCandidates(_ p: RomCandidatesParams) -> RomCandidatesResult {
