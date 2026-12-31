@@ -44,7 +44,7 @@ private func news(_ p: RAGameProgress) -> [ActivityNews] { ActivityBuilder.news(
     // The day is a calendar day, not a moment: it must not slip back in the Americas.
     #expect(ActivityBuilder.news(game([]), timeZone: TimeZone(identifier: "America/Los_Angeles")!, locale: enUS)[0].day == "September 13, 1985")
     // This year's has the same heading as everything else that day.
-    let year = Calendar(identifier: .gregorian).component(.year, from: Date())
+    let year = Calendar(identifier: .gregorian).dateComponents(in: utc, from: Date()).year!
     #expect(news(game([], released: "\(year)-01-02"))[0].day == "January 2")
     #expect(news(game([], released: "1985-09-01", granularity: "month"))[0].day == "September 1985")
     #expect(news(game([], released: "1985-01-01", granularity: "year"))[0].day == "1985")

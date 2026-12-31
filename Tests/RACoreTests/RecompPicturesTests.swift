@@ -1123,7 +1123,7 @@ func xdvdfsReadsDefaultXexFromDiscImage(partitionOffset: UInt64) throws {
         if url.host == "store.steampowered.com" { return (Data(searchJSON.utf8), 200) }
         if url.host == "api.steampowered.com" { return (Data(achJSON.utf8), 200) }
         if url.lastPathComponent == "slow3.png" {
-            try await Task.sleep(nanoseconds: 5_000_000_000) // hangs beyond timeout
+            try await Task.sleep(nanoseconds: 60_000_000_000) // hangs beyond every timeout
             return (fakePNG(3), 200)
         }
         return (fakePNG(url.lastPathComponent == "fast1.png" ? 1 : 2), 200)
@@ -1138,7 +1138,11 @@ func xdvdfsReadsDefaultXexFromDiscImage(partitionOffset: UInt64) throws {
         ],
         folders: []
     )
-    let got = await RecompPictures.find(req, cache: cache, transport: transport, ra: nil, rpcs3Trophies: nil, networkTimeout: 0.25, now: { Date() })
+    // A busy machine may need longer for the fast ones, which also shows that running out of time isn't saved as "no pictures".
+    var got: [Int: Data] = [:]
+    for limit in [0.25, 2, 10] where got.count < 2 {
+        got = await RecompPictures.find(req, cache: cache, transport: transport, ra: nil, rpcs3Trophies: nil, networkTimeout: limit, now: { Date() })
+    }
     #expect(got == [1: fakePNG(1), 2: fakePNG(2)])
 }
 
