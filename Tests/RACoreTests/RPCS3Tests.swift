@@ -65,7 +65,7 @@ private func trp(_ name: String = "TROP_01.SFM", _ xml: Data = xml) -> Data {
     data.put(0, 0xdca24d00)
     data.put(16, 1)
     data.put(20, 64)
-    data.replaceSubrange(64..<75, with: name.utf8)
+    data.replaceSubrange(64..<(64 + name.utf8.count), with: name.utf8)
     data.put(96, 128, width: 8)
     data.put(104, UInt64(xml.count), width: 8)
     return data + xml
