@@ -7,6 +7,11 @@ private let cdn = "https://cdn2.steamgriddb.com"
 
 private func reply(_ items: String) -> (Data, Int) { (Data(#"{"success":true,"data":[\#(items)]}"#.utf8), 200) }
 
+private func imageBytes(_ name: String) -> Data {
+    let header: [UInt8] = name.hasSuffix(".jpg") ? [0xFF, 0xD8, 0xFF] : [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    return Data(header) + Data(name.utf8)
+}
+
 /// SteamGridDB as it answers for a game that has every kind of art. `override` replaces the reply to URLs containing its key.
 private func gridDB(override: [String: (Data, Int)] = [:]) -> FakeTransport {
     FakeTransport { url in
@@ -18,21 +23,21 @@ private func gridDB(override: [String: (Data, Int)] = [:]) -> FakeTransport {
         if s.contains("/heroes/game/77") { return reply(#"{"id":3,"url":"\#(cdn)/hero.png","mime":"image/png","nsfw":false}"#) }
         if s.contains("/logos/game/77") { return reply(#"{"id":4,"url":"\#(cdn)/logo.png","mime":"image/png","nsfw":false}"#) }
         if s.contains("/icons/game/77") { return reply(#"{"id":5,"url":"\#(cdn)/icon.png","mime":"image/png","nsfw":false}"#) }
-        if s.hasPrefix(cdn) { return (Data(url.lastPathComponent.utf8), 200) }
+        if s.hasPrefix(cdn) { return (imageBytes(url.lastPathComponent), 200) }
         return (Data(), 404)
     }
 }
 
 @Test func artworkLandsInSteamsAssetSlots() async throws {
     let art = try await SteamGridDB(key: secret, transport: gridDB()).art(title: "Chrono Trigger")
-    // Steam's slots: 0 portrait, 3 banner, 1 hero, 2 logo. Base64 of each file's name, which is what the fake serves.
+    // Steam's slots: 0 portrait, 3 banner, 1 hero, 2 logo. The fixture puts its name after the image signature.
     #expect(art.images == [
-        ArtworkImage(assetType: 0, ext: "png", data: "cC5wbmc="),
-        ArtworkImage(assetType: 3, ext: "jpg", data: "YmFubmVyLmpwZw=="),
-        ArtworkImage(assetType: 1, ext: "png", data: "aGVyby5wbmc="),
-        ArtworkImage(assetType: 2, ext: "png", data: "bG9nby5wbmc="),
+        ArtworkImage(assetType: 0, ext: "png", data: imageBytes("p.png").base64EncodedString()),
+        ArtworkImage(assetType: 3, ext: "jpg", data: imageBytes("banner.jpg").base64EncodedString()),
+        ArtworkImage(assetType: 1, ext: "png", data: imageBytes("hero.png").base64EncodedString()),
+        ArtworkImage(assetType: 2, ext: "png", data: imageBytes("logo.png").base64EncodedString()),
     ])
-    #expect(art.icon == Data("icon.png".utf8))
+    #expect(art.icon == imageBytes("icon.png"))
 }
 
 @Test func keyGoesOnlyToTheAPIAndNeverInAURL() async throws {
@@ -79,7 +84,7 @@ private func gridDB(override: [String: (Data, Int)] = [:]) -> FakeTransport {
     // SteamGridDB marks images removed by a DMCA notice with a URL ending in "?".
     let list = reply(#"{"id":1,"url":"\#(cdn)/gone.png?","mime":"image/png"},{"id":2,"url":"\#(cdn)/p.png","mime":"image/png"}"#)
     let art = try await SteamGridDB(key: secret, transport: gridDB(override: ["600x900": list])).art(title: "Chrono Trigger")
-    #expect(art.images.first == ArtworkImage(assetType: 0, ext: "png", data: "cC5wbmc="))
+    #expect(art.images.first == ArtworkImage(assetType: 0, ext: "png", data: imageBytes("p.png").base64EncodedString()))
 }
 
 @Test func gameNotFoundMeansNoArt() async throws {
@@ -124,7 +129,7 @@ private func gridDB(override: [String: (Data, Int)] = [:]) -> FakeTransport {
     #expect((json["images"] as? [Any])?.count == 4)
     let path = try #require(json["iconPath"] as? String)
     #expect(URL(fileURLWithPath: path).lastPathComponent == "123.png")
-    #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data("icon.png".utf8))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == imageBytes("icon.png"))
 }
 
 @Test func unmaskRestoresTheBuildTimeKey() {
@@ -223,7 +228,7 @@ private final class Naps: @unchecked Sendable {
     let list = reply(#"{"id":1,"url":"\#(cdn)/a.png"},{"id":2,"url":"\#(cdn)/b.png"},{"id":3,"url":"\#(cdn)/c.png"},{"id":4,"url":"\#(cdn)/d.png"}"#)
     let fake = gridDB(override: ["600x900": list, "\(cdn)/a.png": (Data(), 404), "\(cdn)/b.png": (Data(), 500)])
     let art = try await SteamGridDB(key: secret, transport: fake).art(title: "Chrono Trigger")
-    #expect(art.images.first == ArtworkImage(assetType: 0, ext: "png", data: Data("c.png".utf8).base64EncodedString()))
+    #expect(art.images.first == ArtworkImage(assetType: 0, ext: "png", data: imageBytes("c.png").base64EncodedString()))
     // Three tries at most: d.png is never asked for.
     let none = gridDB(override: ["600x900": list, "\(cdn)/a.png": (Data(), 404), "\(cdn)/b.png": (Data(), 404), "\(cdn)/c.png": (Data(), 404)])
     #expect(!(try await SteamGridDB(key: secret, transport: none).art(title: "Chrono Trigger")).images.contains { $0.assetType == 0 })
@@ -238,9 +243,9 @@ private final class Naps: @unchecked Sendable {
     }
     #expect(fake.urls.isEmpty)
     let ok = try await db.fetch(kind: "hero", url: "\(cdn)/hero.png")
-    #expect(ok.image == ArtworkImage(assetType: 1, ext: "png", data: Data("hero.png".utf8).base64EncodedString()) && ok.icon == nil)
+    #expect(ok.image == ArtworkImage(assetType: 1, ext: "png", data: imageBytes("hero.png").base64EncodedString()) && ok.icon == nil)
     let icon = try await db.fetch(kind: "icon", url: "\(cdn)/icon.png")
-    #expect(icon.image == nil && icon.icon == Data("icon.png".utf8))
+    #expect(icon.image == nil && icon.icon == imageBytes("icon.png"))
 }
 
 @Test func artworkSearchAndOptionsThroughTheBridge() async throws {
@@ -297,7 +302,7 @@ private func object(_ h: BridgeHandler, _ method: String, _ params: String) asyn
     let fake = gridDB()
     let r = try await object(artBridge(fake), "autoArtwork", #"{"appid":9,"gameId":77,"kinds":["grid","icon"]}"#)
     #expect((r["images"] as? [[String: Any]])?.map { $0["assetType"] as? Int } == [0])
-    #expect((r["iconPath"] as? String)?.hasSuffix("icons/9.png") == true && r["icon"] as? String == Data("icon.png".utf8).base64EncodedString())
+    #expect((r["iconPath"] as? String)?.hasSuffix("icons/9.png") == true && r["icon"] as? String == imageBytes("icon.png").base64EncodedString())
     #expect(!fake.urls.contains { $0.absoluteString.contains("/heroes/") })
 }
 
@@ -338,4 +343,50 @@ private func object(_ h: BridgeHandler, _ method: String, _ params: String) asyn
     let out = try await handler.handle(method: "missingIcons", params: Data(#"{"appids":[3400669316,2,3,4,5,99]}"#.utf8))
     #expect(try JSONDecoder().decode([UInt32].self, from: out) == [3_400_669_316, 4])
     for cut in 0..<whole.count { #expect(SteamShortcuts.icons(in: whole.prefix(cut)).count <= 5) }  // a file cut short doesn't crash
+
+    // Binary VDF types 3/4/6/7 must not abort parsing subsequent shortcuts, and a folder path does not count as an icon.
+    let folderIcon = dir.appendingPathComponent("not-a-file")
+    try FileManager.default.createDirectory(at: folderIcon, withIntermediateDirectories: true)
+    var extended = Data("\0shortcuts\0".utf8)
+    extended += Data("\00\0\u{2}appid\0".utf8) + [10, 0, 0, 0]
+    extended += Data("\u{7}LastPlayTime64\0".utf8) + Data(repeating: 1, count: 8)
+    extended += Data("\u{3}Score\0".utf8) + Data(repeating: 0, count: 4)
+    extended += Data("\u{1}icon\0\(folderIcon.path)\0\u{8}".utf8)
+    extended += Data("\01\0\u{2}appid\0".utf8) + [11, 0, 0, 0]
+    extended += Data("\u{1}icon\0\(kept.path)\0\u{8}\u{8}\u{8}".utf8)
+    let extFile = dir.appendingPathComponent("ext.vdf")
+    try extended.write(to: extFile)
+    #expect(SteamShortcuts.icons(in: extended) == [10: folderIcon.path, 11: kept.path])
+    #expect(SteamShortcuts.missingIcons([10, 11], files: [extFile]) == [10])
+}
+
+@Test func artworkIgnoresErrorPagesAndDetectsTheActualImageType() async throws {
+    let wrong = Data("<html>temporarily unavailable</html>".utf8)
+    let jpg = Data([0xff, 0xd8, 0xff, 0xe0])
+    let list = reply(#"{"url":"\#(cdn)/a.png"},{"url":"\#(cdn)/b.png"}"#)
+    let fake = gridDB(override: ["600x900": list, "\(cdn)/a.png": (wrong, 200), "\(cdn)/b.png": (jpg, 200), "\(cdn)/icon.png": (jpg, 200)])
+    let db = SteamGridDB(key: secret, transport: fake)
+    let art = try await db.art(gameId: 77, kinds: ["grid", "icon"])
+    #expect(art.images == [ArtworkImage(assetType: 0, ext: "jpg", data: jpg.base64EncodedString())])
+    #expect(art.icon == nil)
+    await #expect(throws: (any Error).self) { try await db.fetch(kind: "hero", url: "\(cdn)/a.png") }
+    #expect(SteamGridDB.imageURL("https://user@cdn2.steamgriddb.com/a.png") == nil)
+    #expect(SteamGridDB.imageURL("https://cdn2.steamgriddb.com:8080/a.png") == nil)
+}
+
+@Test func failedArtworkSearchIsNotAnEmptySuccessfulMatch() async {
+    let db = SteamGridDB(key: secret, transport: gridDB(override: ["/search/": (Data(#"{"success":false,"data":[]}"#.utf8), 200)]))
+    await #expect(throws: RAError.decoding) { try await db.search("Game") }
+    #expect(SteamGridDB.score("Grand Theft Auto", "Grand Theft Auto IV", verified: true) < SteamGridDB.minScore)
+}
+
+@Test func fillingGapsWaitsForConfirmationBeforeReplacingAnIcon() async throws {
+    let dir = tempDir(), destination = dir.appendingPathComponent("icons/9.png")
+    let handler = artBridge(gridDB(), file: dir.appendingPathComponent("folder.txt"))
+    let original = imageBytes("mine.png")
+    _ = try await object(handler, "saveArtworkIcon", #"{"appid":9,"data":"\#(original.base64EncodedString())"}"#)
+    let download = try await object(handler, "autoArtwork", #"{"appid":9,"gameId":77,"kinds":["icon"],"deferIcon":true}"#)
+    #expect(download["iconPath"] == nil)
+    #expect(download["icon"] as? String == imageBytes("icon.png").base64EncodedString())
+    #expect(try Data(contentsOf: destination) == original)
 }

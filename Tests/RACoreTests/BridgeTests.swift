@@ -249,3 +249,55 @@ private let scanRest = #""consoleOverrides":{},"emulatorOverrides":{},"shortcuts
         == #"[{"date":\#(Int(since) + 30),"description":"Get 100","id":9,"image":"https:\/\/media.retroachievements.org\/Badge\/250336.png","title":"Coins"}]"#)
     #expect(transport.urls[0].query?.contains("m=10&u=Max%20Milyin") == true)
 }
+
+@Test func rejectsNonObjectBridgeParameters() async {
+    let router = BridgeRouter(handler: EchoHandler())
+    for value in ["null", "true", "7", #""text""#, "[]"] {
+        #expect(await router.respond(to: #"{"id":1,"method":"x","params":\#(value)}"#) == nil)
+    }
+    #expect(await router.respond(to: #"{"id":2,"method":"x"}"#) == #"window.__sra.receive({"id":2,"result":{}})"#)
+}
+
+@Test func signOutDoesNotReportSuccessIfSignInCouldNotBeRemoved() async {
+    let h = BridgeHandler(services: { nil }, actions: BridgeActions(signOut: { throw CocoaError(.fileWriteNoPermission) }), push: { _ in })
+    let answer = await BridgeRouter(handler: h).respond(to: #"{"id":2,"method":"signOut"}"#)
+    #expect(answer?.contains("\"error\"") == true)
+}
+
+@Test func folderValidationAndWriteFailureAreReported() async throws {
+    let root = tempDir()
+    touch(root, "not-a-directory")
+    let handler = folderBridge(file: root.appendingPathComponent("not-a-directory/folders.json"))
+    for path in ["", "   ", root.path] {
+        let result = try await call(handler, "addRomFolder", #"{"path":"\#(path)"}"#)
+        #expect(result["error"] as? String != nil)
+    }
+    await #expect(throws: (any Error).self) {
+        _ = try await handler.handle(method: "removeRomFolder", params: Data(#"{"path":"\#(root.path)"}"#.utf8))
+    }
+}
+
+@Test func olderGamesKeepPlaytimeAndLibraryReusesTheSync() async throws {
+    let dir = tempDir()
+    var game = progress([])
+    game.userTotalPlaytime = 121
+    let data = try RADate.encoder.encode(game)
+    let transport = FakeTransport { url in
+        if url.path.hasSuffix("UserProgress.php") { return (data, 200) }
+        guard url.path.hasSuffix("RecentlyPlayedGames.php"),
+              let offset = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "o" })?.value.flatMap(Int.init) else { return (Data(), 500) }
+        if offset == 500 { return (Data(#"[{"GameID":1446,"LastPlayed":"2024-02-29 15:05:00"}]"#.utf8), 200) }
+        return (try! JSONEncoder().encode((1...50).map { ["GameID": offset + $0] }), 200)
+    }
+    let services = Services(credentials: creds, dataDirectory: dir, transport: transport)
+    services.ra.cache.put("gamelist-7", [smbEntry])
+    let bridge = BridgeHandler(services: { services }, actions: BridgeActions(), push: { _ in })
+    let params = try JSONEncoder().encode(["shortcuts": [smb()]])
+    let times = try await bridge.handle(method: "playtimes", params: params)
+    let first = try #require((JSONSerialization.jsonObject(with: times) as? [[String: Int]])?.first)
+    #expect(first["minutes"] == 3)
+    let date = try #require(RADate.parse("2024-02-29 15:05:00"))
+    #expect(first["lastPlayed"] == Int(date.timeIntervalSince1970))
+    _ = try await bridge.handle(method: "library", params: params)
+    #expect(transport.urls.filter { $0.path.hasSuffix("RecentlyPlayedGames.php") }.count == 11)
+}

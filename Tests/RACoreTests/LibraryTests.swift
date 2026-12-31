@@ -328,6 +328,7 @@ private func recentJSON(_ rows: [[String: Any]]) throws -> Data {
     #expect(first["hero"] as? String == "\(sgdbCDN)/hero.png")
     #expect(first["logo"] as? String == "\(sgdbCDN)/logo.png")
     #expect(!fake.urls.contains { $0.host == "cdn2.steamgriddb.com" })
+    #expect(!fake.urls.contains { $0.path.contains("/icons/") })
 
     let count = fake.urls.count
     _ = try await handler.handle(method: "artworkURLs", params: Data(#"{"gameId":77,"title":"Chrono Trigger"}"#.utf8))

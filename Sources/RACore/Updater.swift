@@ -102,7 +102,7 @@ public enum Updater {
         guard let release = await UpdateChecker.latest(transport: transport), UpdateChecker.isNewer(release.tag_name, than: current) else { throw UpdateFailure.noRelease }
         guard let asset = release.assets?.first(where: { $0.name == assetName }) else { throw UpdateFailure.noAsset }
         guard let expected = expectedHash(asset.digest) else { throw UpdateFailure.noDigest }
-        guard let url = asset.browser_download_url.flatMap(URL.init(string:)), isReleaseAsset(url) else { throw UpdateFailure.foreignHost }
+        guard let url = asset.browser_download_url.flatMap(URL.init(string:)), isReleaseAsset(url, tag: release.tag_name) else { throw UpdateFailure.foreignHost }
 
         let fm = FileManager.default
         let stage = layout.folder.appendingPathComponent(".sra-update-\(UUID().uuidString)")
@@ -118,11 +118,20 @@ public enum Updater {
         guard archiveIsSafe(archive), extract(archive, to: unpacked), !containsSymlink(unpacked) else { throw UpdateFailure.unsafeArchive }
 
         let root = layout.archiveRoot.isEmpty ? unpacked : unpacked.appendingPathComponent(layout.archiveRoot)
-        guard layout.required.allSatisfy({ fm.fileExists(atPath: root.appendingPathComponent($0).path) }) else { throw UpdateFailure.incomplete }
+        func regularFile(_ name: String) -> Bool {
+            (try? fm.attributesOfItem(atPath: root.appendingPathComponent(name).path)[.type] as? FileAttributeType) == .typeRegular
+        }
+        guard let program = layout.program.split(separator: "/").first, regularFile(layout.program),
+              layout.required.allSatisfy(regularFile), let contents = try? fm.contentsOfDirectory(atPath: root.path) else { throw UpdateFailure.incomplete }
+        // The destination can be a shared Applications folder. Only swap the bundle or the program's
+        // required files and the Windows runtime libraries shipped alongside the executable.
+        let top = String(program)
+        let required = Set(layout.required.compactMap { $0.split(separator: "/").first.map(String.init) })
+        let names = contents.filter { $0 == top || required.contains($0)
+            || (!layout.archiveRoot.isEmpty && $0.lowercased().hasSuffix(".dll") && regularFile($0)) }.sorted()
+        guard names.contains(top) else { throw UpdateFailure.incomplete }
         guard check(root.appendingPathComponent(layout.program)) else { throw UpdateFailure.doesNotRun }
 
-        let names = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).sorted()
-        let top = String(layout.program.split(separator: "/")[0])
         let id = UUID().uuidString
         var done: [(from: URL, to: URL)] = []  // every rename made, in order: undoing is the same list backwards
         do {
@@ -147,7 +156,7 @@ public enum Updater {
             throw UpdateFailure.relaunch
         }
         // On Windows the running program's files refuse this; removeLeftovers gets them on the next start.
-        for step in done where step.to.lastPathComponent.contains(".sra-old-") { try? fm.removeItem(at: step.to) }
+        for step in done where step.to.lastPathComponent.hasSuffix(".sra-old-\(id)") { try? fm.removeItem(at: step.to) }
     }
 
     private static func undo(_ done: [(from: URL, to: URL)], move: (URL, URL) throws -> Void) throws {
@@ -162,11 +171,16 @@ public enum Updater {
     /// failed rollback it can be the only copy left.
     public static func removeLeftovers(in folder: URL) {
         let fm = FileManager.default
+        func updateID(_ suffix: Substring) -> Bool {
+            UUID(uuidString: String(suffix)) != nil || (!suffix.isEmpty && suffix.allSatisfy { $0.isASCII && $0.isNumber })
+        }
+        let prefix = ".sra-update-"
         for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] {
             let url = folder.appendingPathComponent(name)
-            if name.hasPrefix(".sra-update-") {
+            if name.hasPrefix(prefix), updateID(name.dropFirst(prefix.count)) {
                 try? fm.removeItem(at: url)
-            } else if let mark = name.range(of: ".sra-old-"), fm.fileExists(atPath: folder.appendingPathComponent(String(name[..<mark.lowerBound])).path) {
+            } else if let mark = name.range(of: ".sra-old-", options: .backwards), mark.lowerBound != name.startIndex,
+                      updateID(name[mark.upperBound...]), fm.fileExists(atPath: folder.appendingPathComponent(String(name[..<mark.lowerBound])).path) {
                 try? fm.removeItem(at: url)
             }
         }
@@ -181,11 +195,13 @@ public enum Updater {
     #endif
 
     static func isAllowedDownload(_ url: URL) -> Bool {
-        url.scheme == "https" && ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "")
+        url.scheme == "https" && url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+            && ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "")
     }
 
-    private static func isReleaseAsset(_ url: URL) -> Bool {
-        isAllowedDownload(url) && url.host == "github.com" && url.path.hasPrefix("/hamzamohamedsg/steam-retroachievements/releases/download/")
+    private static func isReleaseAsset(_ url: URL, tag: String) -> Bool {
+        isAllowedDownload(url) && url.host == "github.com"
+            && url.path == "/hamzamohamedsg/steam-retroachievements/releases/download/\(tag)/\(assetName)"
     }
 
     /// The hex from GitHub's `sha256:<hex>`; nil for anything else, which counts as no digest.

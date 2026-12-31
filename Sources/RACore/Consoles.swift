@@ -88,14 +88,13 @@ public enum Consoles {
 
     public static func byID(_ id: Int) -> Console? { id == ps3.id ? ps3 : all.first { $0.id == id } }
 
-    public static func forFolder(_ folderName: String) -> Console? {
-        let name = folderName.lowercased()
-        return all.first { $0.folders.contains(name) }
-    }
+    private static let byFolder = Dictionary(all.flatMap { c in c.folders.map { ($0, c) } }) { first, _ in first }
+
+    public static func forFolder(_ folderName: String) -> Console? { byFolder[folderName.lowercased()] }
 
     /// Every console listing this core. Accepts a full path or a bare `x_libretro.dylib` (`.so`, `.dll`) name.
     public static func forCore(file: String) -> [Console] {
-        let name = ((file.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent as NSString).deletingPathExtension
+        let name = ((file.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
         let core = name.hasSuffix("_libretro") ? String(name.dropLast("_libretro".count)) : name
         return all.filter { $0.cores.contains(core) }
     }

@@ -42,7 +42,7 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var points: Int?
         public var badgeURL: String
         public var unlocked, hardcore: Bool
-        public var unlockedText, rarityText: String?
+        public var rarityText: String?
         /// The unlock's day ("August 31", with the year when it isn't this one), for Big Picture's activity feed.
         public var unlockedDay: String?
         /// Percent of players who have it, for sorting the Global Achievements tab.
@@ -51,6 +51,8 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var unlockedAt: Int?
         /// Can be permanently missed and is still locked.
         public var missable: Bool
+        /// Built-in icon name for local sources that ship their own icons (e.g. "trophy", "trophy:blue").
+        public var icon: String? = nil
     }
 
     init(state: String, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {
@@ -83,7 +85,6 @@ public enum PanelBuilder {
         let earned = { (a: RAAchievement) in a.dateEarnedHardcore ?? a.dateEarned }
         let unlocked = p.achievements.filter { earned($0) != nil }.sorted { earned($0)! > earned($1)! }
         let locked = p.achievements.filter { earned($0) == nil }.sorted { $0.displayOrder < $1.displayOrder }
-        let full = formatter(.medium, .short, timeZone, locale)
         let day = dayText(timeZone, locale)
         if let kind = p.highestAwardKind, awards[kind] != nil, let date = p.highestAwardDate.flatMap(RADate.parse) {
             out.award = .init(kind: kind, at: Int(date.timeIntervalSince1970), day: day(date))
@@ -94,7 +95,6 @@ public enum PanelBuilder {
             return .init(id: a.id, title: a.title, description: a.description, points: a.points,
                          badgeURL: "\(media)/Badge/\(a.badgeName)\(isUnlocked ? "" : "_lock").png",
                          unlocked: isUnlocked, hardcore: a.dateEarnedHardcore != nil,
-                         unlockedText: earned(a).map { "Unlocked " + full.string(from: $0) },
                          rarityText: rarity(a).map { String(format: "%.1f%% of players have this achievement", $0) },
                          unlockedDay: earned(a).map(day), rarity: rarity(a), unlockedAt: earned(a).map { Int($0.timeIntervalSince1970) },
                          missable: !isUnlocked && a.type == "missable")
@@ -130,7 +130,12 @@ public enum PanelBuilder {
         case .verified: nil
         case .unrecognizedHash: "RetroAchievements doesn't recognize this ROM version, so \(emulatorName) won't unlock these achievements."
         case .unchecked: "Couldn't check this ROM version."
-        case .blocked: "macOS won't let Steam RetroAchievements read this ROM. Move it to the ROMs folder in your home folder."
+        case .blocked:
+            #if os(macOS)
+            "macOS won't let Steam RetroAchievements read this ROM. Move it to the ROMs folder in your home folder."
+            #else
+            "Steam RetroAchievements can't read this ROM. Check the file and folder permissions."
+            #endif
         case .missing: "Can't find this game's ROM file."
         }
     }

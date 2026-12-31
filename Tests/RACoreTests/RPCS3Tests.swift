@@ -7,8 +7,8 @@ private let xml = Data("""
 <trophyconf>
 <npcommid>NPWR01234_00</npcommid>
 <group id="01"><name>Extra &amp; More</name></group>
-<trophy id="001" ttype="P" hidden="n"><name>All done</name><detail>Base game</detail></trophy>
-<trophy id="000" ttype="B" hidden="y" gid="01"><name>Secret</name><detail><![CDATA[Find <it>]]></detail></trophy>
+<trophy id="001" ttype="P" hidden="no"><name>All done</name><detail>Base game</detail></trophy>
+<trophy id="000" ttype="B" hidden="yes" gid="01"><name>Secret</name><detail><![CDATA[Find <it>]]></detail></trophy>
 </trophyconf>
 """.utf8)
 
@@ -60,12 +60,12 @@ func sfo(_ category: String, _ id: String) -> Data {
     return data
 }
 
-private func trp() -> Data {
+private func trp(_ name: String = "TROP_01.SFM", _ xml: Data = xml) -> Data {
     var data = Data(count: 128)
     data.put(0, 0xdca24d00)
     data.put(16, 1)
     data.put(20, 64)
-    data.replaceSubrange(64..<75, with: "TROP_01.SFM".utf8)
+    data.replaceSubrange(64..<75, with: name.utf8)
     data.put(96, 128, width: 8)
     data.put(104, UInt64(xml.count), width: 8)
     return data + xml
@@ -136,6 +136,7 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     broken.put(208, 0)
     #expect(PS3File.states(broken) == nil)
     #expect(PS3File.sfo(Data(data.prefix(21))) == nil)
+    #expect(PS3File.sfo(sfo("DG", "BLUS12345") + Data(count: 65_536)) == nil)
     #expect(TrophyMetadata.parse(xml.dropLast(10)) == nil)
     let meta = try #require(TrophyMetadata.parse(xml))
     #expect(meta.entries.last?.detail == "Find <it>")
@@ -163,6 +164,7 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     #expect(games.first?.title == "Étoile 星")
     #expect(lib.resolve("%RPCS3_GAMEID%:BLES00001")?.region == "Europe")
     #expect(lib.resolve("%RPCS3_VFS%:/dev_hdd0/game/NPUB00001/USRDIR/EBOOT.BIN")?.serial == "NPUB00001")
+    #expect(lib.resolve("%RPCS3_VFS%:/dev_hdd0/game/BLES00001/USRDIR/EBOOT.BIN")?.title == "Étoile 星")  // the disc's update
     let bridge = BridgeHandler(services: { nil }, actions: .init(), push: { _ in },
                                installed: { Installed(emulators: [.rpcs3: Launcher(exe: exe)], coresDirectories: []) },
                                folderFile: dir.appendingPathComponent("app/rom-folder.txt"))
@@ -188,6 +190,17 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
         let launch = EmulatorLaunch.parse(exe: command, launchOptions: args, backslashEscapes: false)
         #expect(launch?.emulator == .rpcs3 && launch?.romPath == target)
     }
+    let wrapped = EmulatorLaunch.parse(exe: "env FOO=1 /opt/rpcs3.exe", launchOptions: "--no-gui \"/games/BLUS12345\"", backslashEscapes: true)
+    #expect(wrapped?.emulator == .rpcs3 && wrapped?.romPath == "/games/BLUS12345")
+}
+
+@Test func ps3TheUserInTheShortcutIsFoundInAnyWrapper() {
+    func user(_ exe: String, _ options: String) -> String? { EmulatorLaunch.parse(exe: exe, launchOptions: options, backslashEscapes: false)?.userID }
+    #expect(user("/opt/rpcs3", "--no-gui --user-id 00000002 \"/games/A\"") == "00000002")
+    #expect(user("/opt/rpcs3", "--user-id=00000003 \"/games/A\"") == "00000003")
+    #expect(user("powershell.exe", #"-Command "& {C:\EmuDeck\rpcs3.ps1 '--user-id' '00000002' 'D:\A'}""#) == "00000002")
+    // What follows `--` is for the game itself.
+    #expect(user("/opt/rpcs3", "\"/games/A\" -- --user-id 00000002") == nil)
 }
 
 @Test func ps3ArchiveProfilesSpoilersAndLiveChanges() async throws {
@@ -253,7 +266,7 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     let game = ShortcutInfo(appid: 5, name: "PS3", exe: "\"\(dir.path)/rpcs3.exe\"", launchOptions: "--no-gui \"\(root.path)\"")
     struct Poll: Encodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double }
     func poll(start: Bool) async throws -> [String: Any] {
-        let reply = try await bridge.handle(method: "ps3Poll", params: JSONEncoder().encode(Poll(shortcut: game, start: start, since: started.timeIntervalSince1970)))
+        let reply = try await bridge.handle(method: "localPoll", params: JSONEncoder().encode(Poll(shortcut: game, start: start, since: started.timeIntervalSince1970)))
         return try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
     }
     #expect(try await poll(start: true)["unlocks"] as? [String] == ["rpcs3:NPWR01234_00:0"])
@@ -314,6 +327,12 @@ private func ticks(_ date: Date) -> UInt64 { UInt64(date.timeIntervalSince1970 *
     #expect(await monitor.poll(provider, appid: 6, start: false).panel == nil)
     try write(dat(ticks(Date())), folder, "TROPUSR.DAT")
     #expect(await monitor.poll(provider, appid: 6, start: false).unlocks == ["rpcs3:NPWR01234_00:0"])
+    // The same when the game has only just started.
+    let started = Date(timeIntervalSinceNow: -5)
+    try write(dat(ticks(Date())), folder, "TROPUSR.DAT", age: 0)
+    #expect(await monitor.poll(provider, appid: 7, start: true, since: started).panel == nil)
+    try write(dat(ticks(Date())), folder, "TROPUSR.DAT")
+    #expect(await monitor.poll(provider, appid: 7, start: false, since: started).unlocks == ["rpcs3:NPWR01234_00:0"])
 }
 
 @Test func ps3MetadataPrefersTheSystemLanguageAndRejectsAnotherSet() throws {
@@ -355,18 +374,24 @@ private func ticks(_ date: Date) -> UInt64 { UInt64(date.timeIntervalSince1970 *
     }
     // A shortcut whose game can't be found gives its old progress back; one that isn't RPCS3's isn't answered for.
     let list = try JSONEncoder().encode(["shortcuts": [game, gone, smb()]])
-    let counts = try #require(try await json("ps3Progress", list) as? [[String: Int]])
-    #expect(counts == [["appid": 5, "unlocked": 1, "total": 2], ["appid": 6, "unlocked": 0, "total": 0]])
+    let counts = try #require(try await json("localProgress", list) as? [[String: Any]])
+    #expect(counts.count == 2)
+    #expect(counts[0]["appid"] as? Int == 5 && counts[0]["unlocked"] as? Int == 1 && counts[0]["total"] as? Int == 2 && counts[0]["provider"] as? String == "rpcs3")
+    #expect(counts[1]["appid"] as? Int == 6 && counts[1]["unlocked"] as? Int == 0 && counts[1]["total"] as? Int == 0 && counts[1]["provider"] as? String == "rpcs3")
     // RetroAchievements has nothing to say about PS3 games: it isn't asked.
     let times = try await json("playtimes", try JSONEncoder().encode(["shortcuts": [game, gone]]))
     #expect((times as? [Any])?.isEmpty == true && transport.urls.isEmpty)
 
     struct Poll: Encodable { var shortcut: ShortcutInfo; var start: Bool }
     func percent(start: Bool) async throws -> Int? {
-        let update = try await json("ps3Poll", try JSONEncoder().encode(Poll(shortcut: game, start: start))) as? [String: Any]
+        let update = try await json("localPoll", try JSONEncoder().encode(Poll(shortcut: game, start: start))) as? [String: Any]
         return ((update?["panel"] as? [String: Any])?["summary"] as? [String: Any])?["percent"] as? Int
     }
     #expect(try await percent(start: true) == 50)
+    // Nor are RPCS3's own settings while the user is the same: its saves of those fail in the same way.
+    let known = try #require(bridge.ps3Provider(game, detected: { nil }))
+    try write(Data("NPUB12345: /elsewhere/\n".utf8), dir, "config/games.yml")
+    #expect(bridge.ps3Provider(game, known: known, detected: { nil })?.library.registered.isEmpty == true)
     // The game was looked up when it started; the files that identify it aren't read again every few seconds.
     try FileManager.default.removeItem(at: root.appendingPathComponent("PARAM.SFO"))
     try write(Data("[Users]\nactive_user=00000002\n".utf8), dir, "GuiConfigs/persistent_settings.dat")
@@ -508,6 +533,10 @@ private func disc(trophies: Data = trp()) -> [String: Data] {
     let image = roms.appendingPathComponent(path)
     let lib = RPCS3Library(directory: dir)
     #expect(lib.discover(folders: [roms]).map(\.serial) == ["BLUS12345"])
+    // Images placed inside another console's folder (e.g. ps2/) are skipped during PS3 discovery.
+    let otherConsole = dir.appendingPathComponent("other-console")
+    try write(iso(disc(), long: long), otherConsole, "ps2/NotPS3.iso")
+    #expect(lib.discover(folders: [otherConsole]).isEmpty)
     try write(Data("BLUS12345: \(image.path)\n".utf8), dir, "config/games.yml")
     #expect(RPCS3Library(directory: dir).resolve("%RPCS3_GAMEID%:BLUS12345")?.boot.path == image.path)
 
@@ -583,5 +612,72 @@ private func disc(trophies: Data = trp()) -> [String: Data] {
     for i in 0..<300 {
         try damaged(whole, in: i % 3 == 0 ? (16 * 2048)..<(18 * 2048) : lists).write(to: file)
         if let game = lib.game(at: file) { _ = RPCS3Trophies(library: lib, game: game).panel(RPCS3Trophies(library: lib, game: game).snapshot()) }
+    }
+}
+
+@Test func ps3RarityFindsAGameByItsTrophies() throws {
+    func entries(_ names: [String]) -> [TrophyMetadata.Entry] {
+        names.enumerated().map { .init(id: $0.offset, grade: "Bronze", hidden: false, group: nil, name: $0.element) }
+    }
+    func list(_ sets: [[(String, UInt8)]]) -> Data {
+        sets.reduce(into: Data()) { data, set in
+            data += [UInt8(set.count), 0]
+            for (name, percent) in set {
+                let f = RPCS3Rarity.fingerprint(name)
+                data += [UInt8(truncatingIfNeeded: f), UInt8(truncatingIfNeeded: f >> 8), UInt8(truncatingIfNeeded: f >> 16), UInt8(f >> 24), percent]
+            }
+        }
+    }
+    let sequel = ["Two", "Three", "Six", "Seven", "Eight", "Nine"].map { ($0, UInt8(51)) }, episode = ["A", "B", "C", "D"].map { ($0, UInt8(20)) }
+    let bytes = list([[("All Done!", 4), ("Two", 50), ("Three", 60), ("Four", 70), ("Five", 0)], sequel, sequel.map { ($0.0, 9) },
+                      sequel.dropLast() + [("Eleven", 255)], episode + (0..<30).map { ("Other \($0)", 7) }, episode + [("Finale", 8)]])
+    let rarity = RPCS3Rarity(bytes)
+    #expect(rarity.percents(entries(["all done", "TWO", "Three™", "Four", "New"])) == [0: 4, 1: 50, 2: 60, 3: 70])  // one the list doesn't have
+    #expect(rarity.percents(entries(["All done", "Two", "Three", "New", "Newer"])).isEmpty)                         // too few to be sure
+    #expect(rarity.percents(entries(sequel.map(\.0))) == [0: 51, 1: 51, 2: 51, 3: 51, 4: 51, 5: 51])                // more players come first
+    #expect(rarity.percents(entries(sequel.dropLast().map(\.0) + ["Eleven"])) == [0: 51, 1: 51, 2: 51, 3: 51, 4: 51])
+    #expect(rarity.percents(entries(episode.map(\.0) + ["Finale"])) == [0: 20, 1: 20, 2: 20, 3: 20, 4: 8])         // not the collection's
+    #expect(RPCS3Rarity(list([episode + (0..<30).map { ("Other \($0)", 7) }])).percents(entries(episode.map(\.0))).isEmpty)
+    #expect(rarity.percents(entries(["Two"])).isEmpty && rarity.percents([]).isEmpty)
+    // Last year's game has these trophies too, but this year's own set says that nobody knows.
+    #expect(RPCS3Rarity(list([sequel, sequel.dropLast().map { ($0.0, 255) } + [("Eleven", 255)]])).percents(entries(sequel.dropLast().map(\.0) + ["Eleven"])).isEmpty)
+    for n in 0..<bytes.count { _ = RPCS3Rarity(bytes.prefix(n)) }
+    // What the script and the app make of a name has to agree.
+    #expect(RPCS3Rarity.fingerprint("Étoile 星 – It's 1!") == 0x2ADFB402)
+    #expect(RPCS3Rarity.text(0) == "Under 1% of players have this trophy (estimate)")
+}
+
+@Test func ps3PanelsShowEstimatedRarity() throws {
+    let dir = tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (root, folder) = try installed(in: dir)
+    // Ninja Gaiden 3: Razor's Edge's first trophies, then in another language with the English names next to them.
+    let names = ["Master of the Secret Arts", "Falcon Dive", "Sliding", "Flying Bird Flip", "Kunai Climb", "Wall Run",
+                 "Izuna Drop", "Obliteration Technique", "Ultimate Technique", "Ninpo Master", "Steel on Bone",
+                 "Steel on Steel", "The Grip of Murder", "Bumpy Ride", "Cooperation", "Antediluvian Slumber",
+                 "The Great Escape", "The Karma of a Shinobi", "Waiting", "On Your Own", "Advent of the Goddess", "Shinobi",
+                 "Mentor", "Master Ninja"]
+    func set(_ names: [String]) -> Data {
+        Data(("<trophyconf><npcommid>NPWR01234_00</npcommid>" + names.enumerated().map { "<trophy id=\"\($0.offset)\" ttype=\"B\" hidden=\"n\"><name>\($0.element)</name><detail>-</detail></trophy>" }.joined() + "</trophyconf>").utf8)
+    }
+    try write(set(names), folder, "TROPCONF.SFM")
+    try write(dat(), folder, "TROPUSR.DAT")
+    let library = RPCS3Library(directory: dir), game = try #require(library.game(at: root))
+    func rows() -> [PanelPayload.Row] {
+        let source = RPCS3Trophies(library: library, game: game)
+        return source.panel(source.snapshot()).achievements.sorted { Int($0.localID!.split(separator: ":")[2])! < Int($1.localID!.split(separator: ":")[2])! }
+    }
+    let english = rows()
+    #expect(english.count == names.count && english.allSatisfy { $0.rarity != nil })
+    #expect((english[0].rarity ?? 99) < 10 && (english[1].rarity ?? 0) > 50)
+    #expect(english[0].rarityText == RPCS3Rarity.text(Int(english[0].rarity!)))
+    try write(set(names.indices.map { "Trophäe \($0)" }), folder, "TROP_\(library.language).SFM")
+    #expect(rows().map(\.rarity) == english.map(\.rarity) && rows()[0].title == "Trophäe 0")
+    try write(xml, folder, "TROPCONF.SFM")
+    #expect(rows().allSatisfy { $0.rarity == nil && $0.rarityText == nil })
+    // RPCS3 installs only its own language's list, as TROPCONF.SFM. The English one stays in the game.
+    for name in ["TROP.SFM", "TROPCONF.SFM"] {
+        try write(trp(name, set(names)), root, "TROPDIR/NPWR01234_00/TROPHY.TRP")
+        #expect(rows().map(\.rarity) == english.map(\.rarity))
     }
 }

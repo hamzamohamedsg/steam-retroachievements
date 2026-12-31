@@ -5,7 +5,8 @@ enum AppPaths {
     #if os(macOS)
     static let data = home.appendingPathComponent("Library/Application Support/steam-retroachievements")
     static let log = home.appendingPathComponent("Library/Logs/steam-retroachievements.log")
-    static let app: URL? = Bundle.main.bundleURL
+    // A command-line development build reports its build directory as the bundle.
+    static let app: URL? = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL : nil
     #else
     #if os(Windows)
     static let data = URL(fileURLWithPath: ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? home.appendingPathComponent("AppData/Local").path)

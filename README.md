@@ -55,7 +55,7 @@ You play your retro games through Steam, but their achievements live on a websit
 - **Community in Big Picture**: the **Community** tab is a wall of cards like a Steam game's: players' comments, who mastered the game, the best times and scores, the rarest achievement, the set's badges and the game's pictures. Every game has it. Comments can contain spoilers.
 - **Links to RetroAchievements**: under the play bar, where a Steam game has its store page and community links: **Game Page**, **Subsets**, **Discussions**, **Comments**, **Guide**, **Top Players**, **Similar Games** and **Supported ROMs**. In Big Picture they're under **Game Info**. A link only shows when the game has that page.
 - **Game details behind the (i) button**: box art, console, developer, publisher, genre, release date and points. In Big Picture they fill **Game Info**, laid out like a Steam game's.
-- **In-game overlay**: press Shift+Tab while playing and the **Achievements** button opens Steam's own achievements window with your RetroAchievements progress, fetched fresh each time the overlay opens. Hardcore unlocks get RetroAchievements' gold frame, and each subset you've started is its own achievement set in the list. In Game Mode (Steam Deck) and Big Picture, the in-game menu's **Achievements** shows the same. Recent unlocks show in **Game Overview** too.
+- **In-game overlay**: press Shift+Tab while playing and the **Achievements** button opens Steam's own achievements window with your RetroAchievements progress, fetched fresh each time the overlay opens. Unlocks that under 10% of players have get Steam's gold glow, and each subset you've started is its own achievement set in the list. In Game Mode (Steam Deck) and Big Picture, the in-game menu's **Achievements** shows the same. Recent unlocks show in **Game Overview** too.
 - **Unlock pop-ups**: while you play, each new achievement pops up as Steam's own achievement notification, with its badge and sound, a second or two after the emulator's: in the game's overlay or the desktop corner, and in Game Mode (Steam Deck) and Big Picture.
 - **Big Picture mode** with **full controller support**: the D-pad moves through the achievements like any Steam game, and **A** opens the achievements page.
 - **RetroAchievements pages one click away**: click an achievement on the game page to open its page on retroachievements.org. In Big Picture (Steam Deck too), press **X** (□ on PlayStation) on an achievement or subset; it opens in Steam's own browser.
@@ -67,6 +67,7 @@ You play your retro games through Steam, but their achievements live on a websit
 - **Knows your exact ROM**: it fingerprints ROMs with RetroAchievements' own code and warns you when a version won't unlock achievements.
 - Works with **RetroArch**, **DuckStation** (PS1), **PCSX2** (PS2), **PPSSPP** (PSP), **Dolphin** (GameCube/Wii), **Flycast** (Dreamcast) and **SkyEmu** (Game Boy family).
 - **PS3 trophies from RPCS3**: your RPCS3 games show the trophies you've earned in the same places, read from RPCS3's own files on this computer. No RetroAchievements account needed. See [PlayStation 3 trophies](#-playstation-3-trophies-rpcs3).
+- **Recomp achievements from RecompLauncher**: recompiled games you start through RecompLauncher show the Recomp Achievements you've earned in the same places, read from its files on this computer. No RetroAchievements account needed. See [Recomp achievements](#-recomp-achievements-recomplauncher).
 - **Stays out of the way**: a menu bar app on macOS, a tray icon on Windows, a background program on Linux. Signing in and adding games happen inside Steam.
 - **Updates** with one click: when a new version is out, click **Update Now** (macOS menu bar, Windows tray, or the **RetroAchievements** dialog in Steam). The download is checked against GitHub's fingerprint before anything is replaced, and your sign-in and data stay as they are. If it can't install where the app is, the release page opens instead.
 
@@ -158,8 +159,29 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 - **Hidden trophies** keep their name, description and picture hidden until you earn them.
 - **Pop-ups** come from trophies earned while the game runs from Steam. On macOS that's a game added here: RPCS3's own Steam shortcut there only opens RPCS3, so Steam doesn't know the game is running. Ones that arrive in RPCS3 some other way, such as a sync or a restored save, show up without a pop-up.
 - A trophy without a saved date counts, but has no day in the activity feed.
-- There are no points, rarity, leaderboards or players' comments for PS3 games: RPCS3 doesn't have them. Steam's own achievements page still says "achievements" for trophies.
+- **How rare a trophy is** is an estimate: "About 7% of players have this trophy (estimate)". The app comes with a list for about 1,000 PS3 games, worked out from the public trophies of 5,000 players and corrected to match Sony's own numbers for PS4 and PS5 games. It's often about 6 points off, and sometimes 20 or more. Trophies you've earned that under 10% have get Steam's gold glow. Games that too few of those players have show no percentages.
+- There are no points, leaderboards or players' comments for PS3 games: RPCS3 doesn't have them. Steam's own achievements page still says "achievements" for trophies.
 - **Encrypted disc images** show their trophies once you've started the game in RPCS3, which needs the disc's key. Decrypted ones show them right away.
+
+---
+
+## 🧩 Recomp Achievements (RecompLauncher)
+
+[RecompLauncher](https://recomplauncher.com) installs recompiled and decompiled console games and has its own achievements for many of them. The app reads the ones you've earned and shows them on the game's page, in the activity feed, on Steam's achievements page, in the overlay and in Big Picture. This works without signing in to RetroAchievements.
+
+**Setting up**
+
+1. Sign in to RecompLauncher and play the game once from it. That's when it loads the game's achievements.
+2. Add the game to Steam from RecompLauncher. A hand-made shortcut works too: Target is the RecompLauncher program and Launch Options are `--play <game id>`.
+
+**Good to know**
+
+- **Read-only:** the app never changes RecompLauncher's files or your achievements, and never contacts its website.
+- **Ranked and Casual** are RecompLauncher's versions of hardcore and softcore. Both count toward your progress; the page also says how many are Ranked.
+- **This computer only:** achievements you earned on another one don't show, and neither does how many players have each.
+- **Icons:** achievements with one of RecompLauncher's built-in icons get this app's own drawing of it. The rest show a star, including those with their own picture.
+- **Pop-ups** come from achievements earned while the game runs from Steam. RecompLauncher shows its own as well, which can't be turned off there. To see only that one, turn off **Show unlocks as Steam pop-ups** in Settings.
+- There are no leaderboards or players' comments for these games.
 
 ---
 
@@ -201,6 +223,7 @@ On macOS it then moves the app to the Trash; on Linux and Windows, delete the pr
   - fingerprints your ROMs with RetroAchievements' own code (rcheevos)
   - talks to the RetroAchievements API
   - reads RPCS3's trophy files, which stay on this computer
+  - reads RecompLauncher's achievement files, which stay on this computer too
   - keeps your Web API key: in the macOS Keychain, on Linux in a file only your user account can read, or on Windows encrypted with your Windows account (DPAPI), so other users and other PCs can't read it. You type the key into a dialog inside Steam, so Steam's interface sees it once while you sign in.
 - The app itself opens no network ports (the one above is Steam's) and never changes anything in your Steam account. It only adds library shortcuts when you ask it to.
 - It goes online only to talk to RetroAchievements, to check GitHub for a newer release, to look up a PS3 game's forum and wiki pages on rpcs3.net (when you open its page; it sends only the game's serial, such as `BLUS31175`, and keeps the answer for a week), and, if you turn on artwork downloads or edit a game's artwork, to fetch images from SteamGridDB (it sends the games' titles). No tracking, no analytics.

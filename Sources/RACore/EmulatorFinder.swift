@@ -394,41 +394,52 @@ public enum EmulatorFinder {
         }
         launcherDirs = launcherDirs.filter(isDir)
 
-        var found: [Emulator: Launcher] = [:]
-        for e in Emulator.allCases {
-            // Named subfolders, at most 2 levels deep.
-            func inSubfolders(of container: String) -> String? {
-                for entry in list(container) where entry.lowercased().hasPrefix(e.baseName) {
-                    let level1 = container + "/" + entry
-                    guard isDir(level1) else { continue }
-                    if let exe = bestInDir(level1, for: e) { return exe }
-                    for child in list(level1) {
-                        let level2 = level1 + "/" + child
-                        if isDir(level2), let exe = bestInDir(level2, for: e) { return exe }
-                    }
+        func inSubfolders(of container: String, for e: Emulator) -> String? {
+            for entry in list(container) where entry.lowercased().hasPrefix(e.baseName) {
+                let level1 = container + "/" + entry
+                guard isDir(level1) else { continue }
+                if let exe = bestInDir(level1, for: e) { return exe }
+                for child in list(level1) {
+                    let level2 = level1 + "/" + child
+                    if isDir(level2), let exe = bestInDir(level2, for: e) { return exe }
                 }
-                return nil
             }
+            return nil
+        }
+        func detect(_ e: Emulator) -> Launcher? {
             // 1. Direct binaries and AppImages, then 2. named subfolders.
-            if let exe = directDirs.lazy.compactMap({ bestInDir($0, for: e) }).first ?? containerDirs.lazy.compactMap({ inSubfolders(of: $0) }).first {
-                found[e] = Launcher(exe: exe); continue
+            for dir in directDirs {
+                if let exe = bestInDir(dir, for: e) { return Launcher(exe: exe) }
+            }
+            for dir in containerDirs {
+                if let exe = inSubfolders(of: dir, for: e) { return Launcher(exe: exe) }
             }
             // 3. System and user Flatpak.
             if let id = e.flatpakID, flatpaks.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent(id).path) }) {
-                found[e] = Launcher(exe: "/usr/bin/flatpak", args: "run \(id)"); continue
+                return Launcher(exe: "/usr/bin/flatpak", args: "run \(id)")
             }
             // 4. Loose copies.
-            var loose: String? = looseDirs.lazy.compactMap({ bestInDir($0, for: e) ?? inSubfolders(of: $0) }).first
-            for container in looseDirs + containerDirs where e == .rpcs3 && loose == nil {
-                loose = list(container).lazy.map { container + "/" + $0 }.filter(isDir).compactMap { bestInDir($0, for: e) }.first
+            for dir in looseDirs {
+                if let exe = bestInDir(dir, for: e) ?? inSubfolders(of: dir, for: e) { return Launcher(exe: exe) }
             }
-            if let exe = loose {
-                found[e] = Launcher(exe: exe); continue
+            if e == .rpcs3 {
+                for container in looseDirs + containerDirs {
+                    for entry in list(container) {
+                        let sub = container + "/" + entry
+                        if isDir(sub), let exe = bestInDir(sub, for: e) { return Launcher(exe: exe) }
+                    }
+                }
             }
             // 5. EmuDeck `.sh` launchers only when nothing better was found.
-            if let sh = launcherDirs.lazy.compactMap({ bestInDir($0, for: e, scriptsOnly: true) }).first {
-                found[e] = Launcher(exe: sh)
+            for dir in launcherDirs {
+                if let sh = bestInDir(dir, for: e, scriptsOnly: true) { return Launcher(exe: sh) }
             }
+            return nil
+        }
+
+        var found: [Emulator: Launcher] = [:]
+        for e in Emulator.allCases {
+            if let launcher = detect(e) { found[e] = launcher }
         }
         return found
     }

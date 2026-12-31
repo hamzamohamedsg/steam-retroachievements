@@ -8,7 +8,7 @@ public enum UpdateChecker {
     /// The release page when a newer version than `current` is out, otherwise nil.
     public static func newerRelease(current: String = currentVersion, transport: HTTPTransport = URLSessionTransport()) async -> (version: String, page: URL)? {
         guard let release = await latest(transport: transport),
-              let page = URL(string: release.html_url), page.scheme == "https",
+              let page = URL(string: release.html_url), page.host == "github.com", Updater.isAllowedDownload(page),
               isNewer(release.tag_name, than: current) else { return nil }
         return (release.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV")), page)
     }
@@ -26,8 +26,14 @@ public enum UpdateChecker {
     /// Compares dotted numbers ("v0.1.10" > "0.1.9"). A tag that isn't numbers counts as not newer.
     static func isNewer(_ tag: String, than current: String) -> Bool {
         func parts(_ s: String) -> [Int]? {
-            let p = s.trimmingCharacters(in: CharacterSet(charactersIn: "vV")).split(separator: ".").map { Int($0) }
-            return p.contains(nil) || p.isEmpty ? nil : p.map { $0! }
+            let version = s.dropFirst(s.first == "v" || s.first == "V" ? 1 : 0)
+            let fields = version.split(separator: ".", omittingEmptySubsequences: false)
+            var result: [Int] = []
+            for field in fields {
+                guard field.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(field) else { return nil }
+                result.append(number)
+            }
+            return result.isEmpty ? nil : result
         }
         guard let a = parts(tag), let b = parts(current) else { return false }
         for i in 0..<max(a.count, b.count) {

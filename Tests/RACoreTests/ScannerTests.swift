@@ -280,3 +280,38 @@ func installed(cores: [String]) -> Installed {
     let items = Scanner(installed: installed(cores: ["snes9x"]), hasher: PathHasher(byFile: [:])).scan(folder: root, existingRomPaths: [], consoleOverrides: [:], emulatorOverrides: [:])
     #expect(items.map(\.title) == ["The Legend of Zelda - A Link to the Past"])
 }
+
+@Test func playlistsAndHashingAgreeOnDiscs() throws {
+    let root = tempDir(), folder = root.appendingPathComponent("discs")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let disc = writeNES(folder, "Game One.nes")
+    let scanner = Scanner(installed: installed(cores: []), hasher: RomHasher())
+    let playlist = root.appendingPathComponent("Game.m3u")
+    for (text, encoding) in [("\u{FEFF}#EXTM3U\r\n\"discs\\Game One.nes\"|Disc 1\r\n", String.Encoding.utf8),
+                             ("'\(disc.path)'|first\n", .utf16), ("\(disc.path)\n", .utf8)] {
+        try text.write(to: playlist, atomically: true, encoding: encoding)
+        #expect(scanner.files(in: root).map(\.romPath) == [playlist.resolvingSymlinksInPath().path])
+        #expect(RomHasher().fingerprint(romPath: playlist.path, consoleId: 7) == .hash(md5(payload)))
+    }
+}
+
+#if !os(Windows)
+@Test func symlinkedConsoleFolderKeepsItsNameForMatching() throws {
+    let root = tempDir(), sd = tempDir()
+    touch(sd, "Game.sfc")
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("snes"), withDestinationURL: sd)
+    try FileManager.default.createSymbolicLink(at: sd.appendingPathComponent("loop"), withDestinationURL: root)
+    let scanner = Scanner(installed: installed(cores: ["snes9x"]), hasher: PathHasher(byFile: [:]))
+    let rows = scanner.scan(folder: root, existingRomPaths: [], consoleOverrides: [:], emulatorOverrides: [:])
+    #expect(rows.map(\.consoleId) == [3])
+    #expect(rows.map(\.status) == [.ready])
+    #expect(rows.map(\.romPath) == [sd.appendingPathComponent("Game.sfc").resolvingSymlinksInPath().path])
+}
+#endif
+
+@Test func portableRetroArchConfigAndMixedCaseCore() {
+    let dir = tempDir()
+    let config = "libretro_directory_extra = \"/wrong\"\n  libretro_directory = \":/My Cores\" # removable"
+    #expect(Installed.libretroDirectory(config: config, configFolder: dir, home: dir)?.path == dir.appendingPathComponent("My Cores").path)
+    #expect(Consoles.forCore(file: #"C:\RetroArch\cores\SNES9X_LIBRETRO.DLL"#).map(\.id).contains(3))
+}

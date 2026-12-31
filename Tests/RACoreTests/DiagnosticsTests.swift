@@ -90,3 +90,11 @@ private func diagnostics(_ h: BridgeHandler, _ params: String = "{}") async thro
         _ = try await h.handle(method: "openURL", params: Data(#"{"url":"file:///etc/passwd"}"#.utf8))
     }
 }
+
+@Test func diagnosticsDropsTruncatedLinesAndKeepsRecentUnicode() throws {
+    let file = tempDir().appendingPathComponent("app.log")
+    try ("https://example.test/?y=" + String(repeating: "k", count: 600_000) + "\r\nPokémon\r\nفتح اللعبة\n")
+        .write(to: file, atomically: true, encoding: .utf8)
+    let tail = Diagnostics.lastLines(of: file)
+    #expect(tail == "Pokémon\nفتح اللعبة")
+}

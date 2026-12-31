@@ -42,6 +42,12 @@ enum LoginItem {
 
     static var isEnabled: Bool { runProcess("/usr/bin/env", ["systemctl", "--user", "is-enabled", "--quiet", unit]).status == 0 }
 
+    private static func systemdQuoted(_ path: String) -> String {
+        path.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "%", with: "%%")
+    }
+
     static func set(_ on: Bool) throws {
         if on {
             try FileManager.default.createDirectory(at: unitFile.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -50,18 +56,20 @@ enum LoginItem {
             Description=Steam RetroAchievements
 
             [Service]
-            ExecStart="\(AppPaths.executable)"
+            ExecStart="\(systemdQuoted(AppPaths.executable))"
             Restart=on-failure
 
             [Install]
             WantedBy=default.target
 
             """.write(to: unitFile, atomically: true, encoding: .utf8)
+            runProcess("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
             // enable without --now: this process is already the running copy.
             guard runProcess("/usr/bin/env", ["systemctl", "--user", "enable", unit]).status == 0 else { throw CocoaError(.fileWriteUnknown) }
         } else {
             runProcess("/usr/bin/env", ["systemctl", "--user", "disable", unit])
             try? FileManager.default.removeItem(at: unitFile)
+            runProcess("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
         }
     }
 }
@@ -89,7 +97,7 @@ enum RunningCopy {
     }
 
     static func takeOver() {
-        if let pid { kill(pid, SIGTERM) }
+        stop()
         try? FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
         try? "\(getpid())".write(to: pidFile, atomically: true, encoding: .utf8)
     }
@@ -99,15 +107,24 @@ enum RunningCopy {
 enum DesktopEntry {
     static var file: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/applications/steam-retroachievements.desktop") }
 
+    private static func desktopExec(_ path: String) -> String {
+        path.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "$", with: "\\$")
+            .replacingOccurrences(of: "`", with: "\\`")
+            .replacingOccurrences(of: "%", with: "%%")
+    }
+
     static func install() {
         let icon = URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent().appendingPathComponent("icon.png").path
+        let exec = desktopExec(AppPaths.executable)
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? """
         [Desktop Entry]
         Type=Application
         Name=Steam RetroAchievements
         Comment=Shows your RetroAchievements in the Steam library
-        Exec="\(AppPaths.executable)"
+        Exec="\(exec)"
         Icon=\(icon)
         Terminal=false
         Categories=Game;
@@ -115,7 +132,7 @@ enum DesktopEntry {
 
         [Desktop Action uninstall]
         Name=Uninstall…
-        Exec="\(AppPaths.executable)" --uninstall
+        Exec="\(exec)" --uninstall
 
         """.write(to: file, atomically: true, encoding: .utf8)
     }

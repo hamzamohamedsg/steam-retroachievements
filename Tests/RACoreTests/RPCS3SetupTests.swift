@@ -172,6 +172,30 @@ private func chd(_ image: Data, hunk: Int = 4096, unit: Int = 2048) -> Data {
     try write(Data("BLUS12345: \(image.path)\n".utf8), dir, "config/games.yml")
     let game = try #require(RPCS3Library(directory: dir).game(at: image))
     #expect(game.serial == "BLUS12345" && game.title == "Cube" && Array(game.sets.keys) == ["NPWR01234_00"])
+    // Bazzite's /home is a link to /var/home, and RPCS3 can have saved either.
+    let link = dir.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: dir)
+    #expect(RPCS3Library(directory: dir).game(at: link.appendingPathComponent("Cube (USA).iso"))?.serial == "BLUS12345")
+}
+
+/// Before RPCS3 has seen it, an encrypted image is listed by its file's name; afterwards, once, as the game it is.
+@Test func ps3EncryptedImagesAreListedOnce() async throws {
+    let dir = tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var files = discFiles
+    files["PS3_GAME/PARAM.SFO"] = Data(repeating: 9, count: 256)
+    try write(iso(files), dir, "roms/ps3/Cube (USA).iso")
+    let (bridge, _) = handler(dir, rpcs3: dir.appendingPathComponent("rpcs3.exe").path)
+    _ = try await bridge.configurePS3(.init(directory: dir.path))
+    func ids() async throws -> [String] {
+        let params = try JSONSerialization.data(withJSONObject: ["folders": [dir.path + "/roms"], "shortcuts": [], "consoleOverrides": [:], "emulatorOverrides": [:]] as [String: Any])
+        let reply = try JSONSerialization.jsonObject(with: try await bridge.handle(method: "scanGames", params: params)) as? [String: Any]
+        return try #require(reply?["items"] as? [[String: Any]]).compactMap { $0["id"] as? String }
+    }
+    let before = try await ids()
+    #expect(before.count == 1 && before.first?.hasPrefix("rpcs3:") == false)
+    try write(Data("BLUS12345: \(dir.path)/roms/ps3/Cube (USA).iso\n".utf8), dir, "config/games.yml")
+    #expect(try await ids() == ["rpcs3:BLUS12345"])
 }
 
 @Test func ps3FoldersAddNoOtherRowsToTheList() async throws {

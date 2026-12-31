@@ -130,7 +130,7 @@ public struct RAGameProgress: Codable, Equatable, Sendable {
         // RA sends achievements as an object keyed by ID, or as [] when the game has none;
         // our own cache stores them as an array.
         if let byID = try? c.decode([String: RAAchievement].self, forKey: .achievements) {
-            achievements = byID.values.sorted { $0.displayOrder < $1.displayOrder }
+            achievements = byID.values.sorted { ($0.displayOrder, $0.id) < ($1.displayOrder, $1.id) }
         } else {
             achievements = try c.decodeIfPresent([RAAchievement].self, forKey: .achievements) ?? []
         }
@@ -207,8 +207,12 @@ public struct RAUnlock: Codable, Equatable, Sendable {
 enum RADate {
     /// RA's endpoints write dates three ways: "2012-11-02 00:03:12", ISO 8601 with or without fractions, and "1985-09-13".
     static func parse(_ s: String) -> Date? {
-        formatter.date(from: s) ?? formatter.date(from: s + " 00:00:00")
-            ?? ISO8601DateFormatter().date(from: s.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression))
+        if s.contains("T") {
+            // All times in the panel are whole seconds, including when the API sends fractions.
+            let stamp = s.contains(".") ? s.replacingOccurrences(of: #"\.[0-9]+"#, with: "", options: .regularExpression) : s
+            return try? Date.ISO8601FormatStyle().parse(stamp)
+        }
+        return formatter.date(from: s.count == 10 ? s + " 00:00:00" : s)
     }
 
     static let formatter: DateFormatter = {
@@ -223,7 +227,7 @@ enum RADate {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .custom { dec in
             let s = try dec.singleValueContainer().decode(String.self)
-            guard let date = formatter.date(from: s) else {
+            guard let date = parse(s) else {
                 throw DecodingError.dataCorrupted(.init(codingPath: dec.codingPath, debugDescription: "bad RA date \(s)"))
             }
             return date

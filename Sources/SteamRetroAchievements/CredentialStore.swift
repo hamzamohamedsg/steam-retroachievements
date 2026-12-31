@@ -19,15 +19,19 @@ enum CredentialStore {
     }
 
     static func save(_ c: RACredentials) throws {
-        delete()
-        let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                   kSecAttrAccount as String: c.username, kSecValueData as String: Data(c.apiKey.utf8)]
-        let status = SecItemAdd(item as CFDictionary, nil)
+        let match = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as [String: Any]
+        let values: [String: Any] = [kSecAttrAccount as String: c.username, kSecValueData as String: Data(c.apiKey.utf8)]
+        // A rejected write must leave the existing sign-in usable.
+        var status = SecItemUpdate(match as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(match.merging(values) { _, new in new } as CFDictionary, nil)
+        }
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 
-    static func delete() {
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+    static func delete() throws {
+        let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 }
 #else
@@ -40,9 +44,9 @@ enum CredentialStore {
     static var legacyFile: URL { AppPaths.data.appendingPathComponent("credentials.json") }
 
     static func load() -> RACredentials? {
-        if let data = try? Data(contentsOf: legacyFile), let s = try? JSONDecoder().decode(Saved.self, from: data) {
+        if !FileManager.default.fileExists(atPath: file.path), let data = try? Data(contentsOf: legacyFile), let s = try? JSONDecoder().decode(Saved.self, from: data) {
             let c = RACredentials(username: s.username, apiKey: s.apiKey)
-            if (try? save(c)) != nil { try? FileManager.default.removeItem(at: legacyFile) }
+            try? save(c)
             return c
         }
         guard let blob = try? Data(contentsOf: file), let data = Dpapi.unprotect(blob),
@@ -58,9 +62,10 @@ enum CredentialStore {
         try? FileManager.default.removeItem(at: legacyFile)
     }
 
-    static func delete() {
-        try? FileManager.default.removeItem(at: file)
-        try? FileManager.default.removeItem(at: legacyFile)
+    static func delete() throws {
+        for url in [legacyFile, file] where FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
     }
 }
 #else
@@ -79,13 +84,24 @@ enum CredentialStore {
     static func save(_ c: RACredentials) throws {
         try FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(Saved(username: c.username, apiKey: c.apiKey))
-        // Create it private before the key goes in, so it is never readable by others.
-        _ = FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)  // an older file
-        try data.write(to: file)  // not atomic: keeps the private file rather than replacing it
+        // Set the mode at creation. Only replace the previous sign-in after a complete write.
+        let temp = AppPaths.data.appendingPathComponent("credentials-\(UUID().uuidString).tmp")
+        let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+            guard rename(temp.path, file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
     }
 
-    static func delete() { try? FileManager.default.removeItem(at: file) }
+    static func delete() throws {
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+    }
 }
 #endif
 #endif

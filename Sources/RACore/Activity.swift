@@ -38,14 +38,16 @@ public enum ActivityBuilder {
         for x in dated {
             if let last = batches.last?.last, x.made.timeIntervalSince(last.made) <= batchGap { batches[batches.count - 1].append(x) } else { batches.append([x]) }
         }
+        var total = 0
         var out = batches.enumerated().map { i, batch in
+            total += batch.count
             let made = batch.last!.made, list = batch.map(\.a), at = Int(made.timeIntervalSince1970)
             if i == 0 {
                 return ActivityNews(kind: "set", title: "New achievement set for \(p.title)",
                                     text: "\(count(list.count)) worth \(list.reduce(0) { $0 + $1.points }) points.", imageURL: image(p.imageIngame), at: at, day: day(made))
             }
             return ActivityNews(kind: "added", title: "\(list.count) new achievement\(list.count == 1 ? "" : "s")",
-                                text: "\(names(list.map(\.title))) joined the set, which now has \(count(p.achievements.count)).",
+                                text: "\(names(list.map(\.title))) joined the set, which now has \(count(total)).",
                                 badgeURLs: list.prefix(6).map { "\(PanelBuilder.media)/Badge/\($0.badgeName).png" }, at: at, day: day(made))
         }
         if let release = release(p, locale: locale) { out.insert(release, at: 0) }
@@ -124,14 +126,15 @@ extension Services {
     static let activityReuse: TimeInterval = 3600
 
     func activity(gameId: Int, masters: Bool, comments: Bool, news: Bool, now: Date = Date()) async -> CommunityActivity {
-        let day = { @Sendable (d: Date) in PanelBuilder.dayText(.current, .current)(d) }
         async let mastered: [CommunityActivity.Post]? = masters ? reused("masters-\(gameId)", now) {
             let list = try JSONDecoder().decode([RAMaster].self, from: try await client.request("API_GetGameRankAndScore.php", ["g": "\(gameId)", "t": "1"]))
+            let day = PanelBuilder.dayText(.current, .current)
             // The user's own is in the feed already, as their award.
             return list.filter { $0.user.lowercased() != client.credentials.username.lowercased() }.compactMap { ActivityBuilder.post(user: $0.user, date: $0.lastAward, day: day) }
         } : nil
         async let commented: [CommunityActivity.Post]? = comments ? reused("comments-\(gameId)", now) {
             let page = try JSONDecoder().decode(RAComments.self, from: try await client.request("API_GetComments.php", ["t": "1", "i": "\(gameId)", "c": "25", "sort": "-submitted"]))
+            let day = PanelBuilder.dayText(.current, .current)
             // "Server" is RA's own log of edits to the game.
             return page.results.filter { $0.user != "Server" }.compactMap {
                 ActivityBuilder.post(user: $0.user, date: $0.submitted, text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), day: day)
@@ -140,7 +143,7 @@ extension Services {
         async let posted: [CommunityActivity.SiteNews]? = news ? reused("site-news", now) {
             let (data, status) = try await client.transport.get(URL(string: "https://retroachievements.org/rss-news")!)
             guard status == 200 else { throw RAError.http(status) }
-            return Array(ActivityBuilder.siteNews(String(decoding: data, as: UTF8.self), day: day).prefix(ActivityBuilder.shown))
+            return Array(ActivityBuilder.siteNews(String(decoding: data, as: UTF8.self), day: PanelBuilder.dayText(.current, .current)).prefix(ActivityBuilder.shown))
         } : nil
         return await CommunityActivity(masters: mastered, comments: commented, news: posted)
     }

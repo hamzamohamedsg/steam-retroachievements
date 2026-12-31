@@ -25,11 +25,12 @@ public struct RomHasher: Fingerprinting {
     public init() {}
 
     public func fingerprint(romPath: String, consoleId: Int) -> HashResult {
+        guard let id = UInt32(exactly: consoleId), id > 0 else { return .unsupportedFormat }
         let romPath = Self.followPlaylist(romPath)
         if let problem = Self.precheck(romPath) { return problem }
         return withIterator(romPath: romPath, consoleId: consoleId, failed: .unsupportedFormat) { it in
             var hash = [CChar](repeating: 0, count: 33)
-            return rc_hash_generate(&hash, UInt32(consoleId), &it) != 0 ? .hash(Self.string(hash)) : .unsupportedFormat
+            return rc_hash_generate(&hash, id, &it) != 0 ? .hash(Self.string(hash)) : .unsupportedFormat
         }
     }
 
@@ -55,30 +56,26 @@ public struct RomHasher: Fingerprinting {
     static func followPlaylist(_ path: String) -> String {
         let url = URL(fileURLWithPath: path)
         guard url.pathExtension.lowercased() == "m3u",
-              let text = try? String(contentsOf: url, encoding: .utf8),
-              let first = text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) })
-                .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }) else { return path }
-        #if os(Windows)
-        let entry = first.replacingOccurrences(of: "\\", with: "/")
-        let absolute = entry.hasPrefix("/") || entry.range(of: #"^[A-Za-z]:/"#, options: .regularExpression) != nil
-        #else
-        let entry = first, absolute = first.hasPrefix("/")
-        #endif
-        return absolute ? entry : url.deletingLastPathComponent().appendingPathComponent(entry).path
+              let entry = Scanner.playlistEntries(url)?.first else { return path }
+        return Scanner.referencedURL(entry, in: url).path
     }
 
     /// Missing and unreadable files never reach rcheevos.
     static func precheck(_ path: String) -> HashResult? {
         #if os(Windows)
         // The C runtime's open() reads the path in the ANSI code page, so a name like "Pokémon.nes" looks missing.
-        guard FileManager.default.fileExists(atPath: path) else { return .unreadable(.missing) }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { return .unreadable(.missing) }
+        guard !isDirectory.boolValue else { return .unsupportedFormat }
         guard FileManager.default.isReadableFile(atPath: path) else { return .unreadable(.blocked) }
         #else
-        let fd = open(path, O_RDONLY)
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
             return errno == ENOENT ? .unreadable(.missing) : (errno == EACCES || errno == EPERM ? .unreadable(.blocked) : .unsupportedFormat)
         }
-        close(fd)
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unsupportedFormat }
         #endif
         return nil
     }
@@ -89,6 +86,8 @@ public struct RomHasher: Fingerprinting {
         var it = rc_hash_iterator_t()
         defer { rc_hash_destroy_iterator(&it) }
         let ext = URL(fileURLWithPath: romPath).pathExtension.lowercased()
+        // Empty or nested playlists must never recurse back through the C reader.
+        if ext == "m3u" { return failed }
         if ext == "zip" || ext == "7z", consoleId != Self.arcade, consoleId != Self.msDos {
             if let (name, bytes) = ext == "zip" ? Self.firstZipEntry(romPath) : Self.firstSevenZipEntry(romPath) {
                 return bytes.withUnsafeBytes { buf in

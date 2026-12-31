@@ -68,7 +68,6 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     #expect(locked.rarity == 50)
     #expect(locked.badgeURL == "https://media.retroachievements.org/Badge/b1_lock.png")
     #expect(unlocked.badgeURL == "https://media.retroachievements.org/Badge/b2.png")
-    #expect(unlocked.unlockedText == "Unlocked Jan 1, 1970 at 12:00\u{202F}AM")
     #expect(unlocked.unlockedDay == "January 1, 1970")
     #expect(locked.unlockedDay == nil)
     #expect(unlocked.unlockedAt == 0 && locked.unlockedAt == nil)
@@ -94,7 +93,11 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     #expect(PanelBuilder.matched(p, verification: .unrecognizedHash, emulatorName: "DuckStation", stale: false, savedAt: nil).notice
             == "RetroAchievements doesn't recognize this ROM version, so DuckStation won't unlock these achievements.")
     #expect(build(p, .unchecked).notice == "Couldn't check this ROM version.")
+    #if os(macOS)
     #expect(build(p, .blocked).notice == "macOS won't let Steam RetroAchievements read this ROM. Move it to the ROMs folder in your home folder.")
+    #else
+    #expect(build(p, .blocked).notice?.contains("permissions") == true)
+    #endif
     #expect(build(p, .missing).notice == "Can't find this game's ROM file.")
 }
 

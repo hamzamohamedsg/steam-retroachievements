@@ -144,3 +144,13 @@ struct FailingRA: RAProviding {
     let list = try await CachedRA(client: FailingRA(), cache: cache, now: { clock.now }).gameList(consoleId: 7)
     #expect(list == [smbEntry])
 }
+
+@Test func signInRequiresARealProfileResponse() async throws {
+    func check(_ body: String, _ status: Int = 200) async throws {
+        try await RAClient(credentials: creds, transport: FakeTransport { _ in (Data(body.utf8), status) }).checkCredentials()
+    }
+    try await check(#"{"User":"Max Milyin","ID":123}"#)
+    await #expect(throws: RAError.decoding) { try await check("<html>Unavailable</html>") }
+    await #expect(throws: RAError.badCredentials) { try await check("null") }
+    await #expect(throws: RAError.badCredentials) { try await check("{}", 404) }
+}

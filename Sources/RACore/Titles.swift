@@ -22,9 +22,12 @@ public enum Titles {
 
     /// "Bonus" for RA's `Sonic the Hedgehog [Subset - Bonus]`; nil for a base game.
     public static func subsetName(_ title: String) -> String? {
-        guard let r = title.range(of: #"\[Subset - ([^\]]+)\]"#, options: .regularExpression) else { return nil }
+        guard title.contains("[Subset - "), let r = title.range(of: #"\[Subset - ([^\]]+)\]"#, options: .regularExpression) else { return nil }
         return String(title[r].dropFirst("[Subset - ".count).dropLast())
     }
+
+    /// Subsets of a ~Hack~ or ~Prototype~ belong to that version, even if the released game has the same name.
+    static func family(_ title: String) -> String { key(title.replacingOccurrences(of: "~", with: " ")) }
 
     /// The keys of every name RA gives a game: "Spirits & Spells | Castleween" goes by either.
     public static func keys(_ title: String) -> Set<String> {

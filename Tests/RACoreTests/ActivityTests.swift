@@ -149,3 +149,8 @@ private func transport(failing: String? = nil) -> FakeTransport {
     #expect(!BridgeRouter.isAllowedExternalURL("https://github.com/RetroAchievements/../evil/repo"))
     #expect(!BridgeRouter.isAllowedExternalURL("https://github.com/"))
 }
+
+@Test func historicalAdditionsShowTheCountAtThatTime() {
+    let history = news(game([made(1, "2020-01-01"), made(2, "2021-01-01"), made(3, "2022-01-01")]))
+    #expect(history[1].text == "A2 joined the set, which now has 2 achievements.")
+}

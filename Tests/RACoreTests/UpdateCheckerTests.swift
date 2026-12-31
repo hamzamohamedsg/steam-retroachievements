@@ -28,3 +28,11 @@ private func reply(_ tag: String, status: Int = 200) -> FakeTransport {
     let dict = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any]
     #expect(dict?["CFBundleShortVersionString"] as? String == UpdateChecker.currentVersion)
 }
+
+@Test func ignoresMalformedReleaseNumbersAndForeignLinks() async {
+    for version in ["v2..0", ".2.0", "2.0.", "+2", "2.-1", "v2v", "vv2.0"] {
+        #expect(!UpdateChecker.isNewer(version, than: "1.0"))
+    }
+    let foreign = FakeTransport { _ in (Data(#"{"tag_name":"v2.0","html_url":"https://elsewhere.test/releases"}"#.utf8), 200) }
+    #expect(await UpdateChecker.newerRelease(current: "1.0", transport: foreign) == nil)
+}

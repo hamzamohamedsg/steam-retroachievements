@@ -9,26 +9,21 @@ enum Library {
     static let noBoxArt = "/Images/000002.png"
 
     static func load(shortcuts: [ShortcutInfo], services s: Services) async throws -> [BridgeHandler.LibraryGame] {
-        var played: [RARecentGame] = []
-        var seen = Set<Int>(), page = 0
-        while true {
-            let games = try await s.ra.recentlyPlayed(offset: page * pageSize), before = played.count
-            for g in games where seen.insert(g.gameId).inserted { played.append(g) }
-            // A full page with nothing new: RA is repeating itself.
-            if games.count < pageSize || played.count == before { break }
-            page += 1
+        let played = try await s.ra.playedGames(forLibrary: true).filter {
+            guard let console = $0.consoleId, !notGames.contains(console) else { return false }
+            return Titles.subsetName($0.title ?? "") == nil
         }
         var installed = Set<Int>()
+        var names: [String: [Int]]?
         for shortcut in shortcuts {
-            if let id = await s.matcher.installedGame(shortcut) ?? sameName(shortcut, in: played) { installed.insert(id) }
+            if let id = await s.matcher.installedGame(shortcut) ?? sameName(shortcut, in: played, index: &names) { installed.insert(id) }
         }
         return played.compactMap { g in
-            guard let consoleId = g.consoleId, !notGames.contains(consoleId), !installed.contains(g.gameId) else { return nil }
+            guard let consoleId = g.consoleId, !installed.contains(g.gameId) else { return nil }
             let rawTitle = g.title ?? ""
-            guard Titles.subsetName(rawTitle) == nil else { return nil }
             let iconURL = g.imageIcon.flatMap { $0.isEmpty ? nil : PanelBuilder.media + $0 } ?? ""
             let boxArtURL = g.imageBoxArt.flatMap { $0.isEmpty || $0 == noBoxArt ? nil : PanelBuilder.media + $0 }
-            let minutes = s.ra.cachedProgress(gameId: g.gameId)?.value.userTotalPlaytime.map { ($0 + 59) / 60 } ?? 0
+            let minutes = s.ra.cachedProgress(gameId: g.gameId)?.value.userTotalPlaytime.map(PlaytimeHistory.minutes) ?? 0
             return BridgeHandler.LibraryGame(
                 gameId: g.gameId, consoleId: consoleId, title: Titles.display(rawTitle),
                 consoleName: g.consoleName.flatMap { $0.isEmpty ? nil : $0 } ?? Consoles.byID(consoleId)?.name ?? "",
@@ -41,15 +36,28 @@ enum Library {
 
     /// The played game a shortcut stands for by name, when its ROM couldn't be matched: RA doesn't know that version, or the
     /// shortcut starts a launcher this app can't read. nil for one that isn't about a ROM, like a PC game with the same name.
-    static func sameName(_ s: ShortcutInfo, in played: [RARecentGame]) -> Int? {
+    private static func sameName(_ s: ShortcutInfo, in played: [RARecentGame], index: inout [String: [Int]]?) -> Int? {
         guard let consoles = consoles(of: s) else { return nil }
         let keys = Titles.keys(name: s.name, rom: EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions)?.romPath)
-        let hits = played.filter { g in
-            guard let title = g.title, let console = g.consoleId, !notGames.contains(console), Titles.subsetName(title) == nil else { return false }
-            return (consoles.isEmpty || consoles.contains(console)) && !keys.isDisjoint(with: Titles.keys(title))
+        guard !keys.isEmpty else { return nil }
+        if index == nil {
+            var names: [String: [Int]] = [:]
+            for (i, game) in played.enumerated() {
+                for key in Titles.keys(game.title ?? "") { names[key, default: []].append(i) }
+            }
+            index = names
         }
-        // One shortcut is one game: the released one before a ~Prototype~ or ~Hack~, the latest played if the console isn't certain.
-        return (hits.first { $0.title?.hasPrefix("~") != true } ?? hits.first)?.gameId
+        // Keep RA's most-recent-first order across aliases, preferring releases over hacks and prototypes.
+        var hits: [Int] = []
+        for key in keys { hits += index?[key] ?? [] }
+        var alternative: Int?
+        for i in hits.sorted() {
+            let game = played[i]
+            guard let console = game.consoleId, consoles.isEmpty || consoles.contains(console) else { continue }
+            if game.title?.hasPrefix("~") != true { return game.gameId }
+            if alternative == nil { alternative = game.gameId }
+        }
+        return alternative
     }
 
     /// The consoles a shortcut's ROM can be for, from its emulator and the ROM's folders; empty when only the ROM shows it's an
@@ -70,6 +78,7 @@ enum Library {
 
     static func candidates(consoleId: Int, title: String, folders: [String], existing: Set<String>, scanner: Scanner) -> [BridgeHandler.RomCandidate] {
         var ranked: [(score: Double, item: BridgeHandler.RomCandidate)] = []
+        let existing = Set(existing.map(MatchStore.key))
         var seen = Set<String>()
         for folder in folders {
             for (path, folderConsole) in scanner.files(in: URL(fileURLWithPath: folder)) {
@@ -77,9 +86,9 @@ enum Library {
                 let name = (path as NSString).lastPathComponent
                 let score = SteamGridDB.score(title, Titles.clean(name))
                 let likely = score >= SteamGridDB.minScore
-                guard folderConsole != nil || likely, seen.insert(path).inserted else { continue }
+                guard folderConsole != nil || likely, seen.insert(MatchStore.key(path)).inserted else { continue }
                 let item = BridgeHandler.RomCandidate(path: path, name: name, folder: (path as NSString).deletingLastPathComponent,
-                                                      likely: likely, inSteam: existing.contains(path))
+                                                      likely: likely, inSteam: existing.contains(MatchStore.key(path)))
                 ranked.append((score, item))
             }
         }
@@ -124,7 +133,7 @@ enum Library {
                                            coreFile: pick.coreFile, status: .ready), installed: installed)
         } else { nil }
         let existing = p.shortcuts.first {
-            EmulatorLaunch.parse(exe: $0.exe, launchOptions: $0.launchOptions)?.romPath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } == resolvedPath
+            EmulatorLaunch.parse(exe: $0.exe, launchOptions: $0.launchOptions)?.romPath.map { MatchStore.key(URL(fileURLWithPath: $0).resolvingSymlinksInPath().path) } == MatchStore.key(resolvedPath)
         }
         return BridgeHandler.CheckRomResult(status: status, message: message, emulator: pick.emulator?.rawValue,
                                             emulatorChoices: choices, problem: pick.hint, shortcut: shortcut, existing: existing)
@@ -132,8 +141,8 @@ enum Library {
 
     private static func baseName(for entry: RAGameListEntry, in list: [RAGameListEntry]) -> String {
         guard Titles.subsetName(entry.title) != nil else { return entry.title }
-        let key = Titles.key(entry.title)
-        return list.first { Titles.subsetName($0.title) == nil && Titles.key($0.title) == key }?.title
+        let key = Titles.family(entry.title)
+        return list.first { Titles.subsetName($0.title) == nil && Titles.family($0.title) == key }?.title
             ?? entry.title.replacingOccurrences(of: #"\s*\[Subset - [^\]]+\]"#, with: "", options: .regularExpression)
     }
 }

@@ -22,3 +22,11 @@
 ## achievement-companion
 
 The Steam panel's colour palette (`steam/inject.js`) follows `frontend/styles/panelCss.ts` from https://github.com/otowm/achievement-companion. The project's README states it is MIT licensed. The repository has no LICENSE file, so the README is the source of that statement. No code was copied; only colour values were reused.
+
+## Lucide
+
+The glyphs on Recomp achievements' icons (`recompIcon` in `steam/inject.js`) are Lucide's (https://lucide.dev, lucide-static 1.97.0), simplified. Lucide is ISC licensed and some of its icons come from Feather, which is MIT licensed; both license texts are next to them in `steam/inject.js`. The tiles and colours around them are this project's own.
+
+## Gaming Profiles 2025
+
+The PS3 trophy percentages in `Sources/RACore/RPCS3RarityData.swift` are worked out by `scripts/ps3-rarity.py` from the PlayStation part of "Gaming Profiles 2025 (Steam, PlayStation, Xbox)" by Artyom Kruglov (https://www.kaggle.com/datasets/artyomkruglov/gaming-profiles-2025-steam-playstation-xbox), published as CC0 (public domain). Its author collected the players' trophies from Exophase. The app has only the percentages and a short code made from each trophy's name; nothing about any player.

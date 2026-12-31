@@ -370,3 +370,29 @@ private func failingMove(at index: Int, andAfter: Bool = false) -> @Sendable (UR
     #expect(reply?["error"] as? String == "Couldn't install it.")
     #expect(started.withLock { $0 } == 1)
 }
+
+@Test func updateOnlySwapsTheProgramsFiles() async throws {
+    let s = Scene()
+    _ = s.good()
+    try Data("unexpected".utf8).write(to: s.work.appendingPathComponent("pkg/mine.txt"))
+    let archive = s.pack(["pkg"])
+    try await install(s, transport(releaseJSON([asset(digest: digest(archive))]), archive))
+    #expect(s.state == Scene.new)
+}
+
+@Test func requiredUpdateFilesCannotBeDirectories() async throws {
+    let s = Scene()
+    try fm.createDirectory(at: s.work.appendingPathComponent("pkg/inject.js"), withIntermediateDirectories: true)
+    try Data("new".utf8).write(to: s.work.appendingPathComponent("pkg/prog"))
+    let archive = s.pack(["pkg"])
+    #expect(await failure(s, transport(releaseJSON([asset(digest: digest(archive))]), archive)) == .incomplete)
+    #expect(s.state == Scene.old)
+}
+
+@Test func cleanupLeavesUnrelatedNamesAlone() throws {
+    let folder = tempDir()
+    let names = ["notes", "notes.sra-old-backup", ".sra-update-history", ".sra-update-"]
+    for name in names { try Data().write(to: folder.appendingPathComponent(name)) }
+    Updater.removeLeftovers(in: folder)
+    #expect(Set(try fm.contentsOfDirectory(atPath: folder.path)) == Set(names))
+}

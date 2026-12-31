@@ -18,6 +18,7 @@ import WinSDK
     /// A newer release on GitHub, if there is one.
     var update: (version: String, page: URL)?
     var updating = false
+    @ObservationIgnored private var signInAttempt: UUID?
 
     @ObservationIgnored let marker: DebugMarker
     @ObservationIgnored let steam: SteamConnection
@@ -38,7 +39,7 @@ import WinSDK
                 log: { level, message in level == "error" ? Log.error("steam: \(message)") : Log.info("steam: \(message)") },
                 account: { await MainActor.run { (AppModel.shared.credentials?.username, LoginItem.isEnabled) } },
                 signIn: { username, apiKey in await AppModel.shared.signIn(username: username, apiKey: apiKey) },
-                signOut: { await AppModel.shared.signOut() },
+                signOut: { try await AppModel.shared.signOut() },
                 setOpenAtLogin: { on in await AppModel.shared.setOpenAtLogin(on) },
                 keepDebugPort: { await MainActor.run { AppModel.keepDebugPort } },
                 setKeepDebugPort: { on in await AppModel.setKeepDebugPort(on) },
@@ -136,12 +137,16 @@ import WinSDK
 
     /// nil on success, otherwise the error text for the Settings dialog.
     func signIn(username: String, apiKey: String) async -> String? {
-        let c = RACredentials(username: username.trimmingCharacters(in: .whitespaces), apiKey: apiKey.trimmingCharacters(in: .whitespaces))
+        let c = RACredentials(username: username.trimmingCharacters(in: .whitespacesAndNewlines), apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !c.username.isEmpty, !c.apiKey.isEmpty else { return "Enter your username and Web API key." }
+        let attempt = UUID()
+        signInAttempt = attempt
         do { try await RAClient(credentials: c).checkCredentials() } catch RAError.badCredentials {
             return "Couldn't sign in. Check your username and Web API key."
         } catch {
             return "Couldn't reach RetroAchievements. Try again in a moment."
         }
+        guard signInAttempt == attempt else { return "Sign-in cancelled." }
         do { try CredentialStore.save(c) } catch {
             Log.error("saving the sign-in: \(error)")
             return "Couldn't save your sign-in on this computer. The log has the details."
@@ -156,8 +161,9 @@ import WinSDK
         return nil
     }
 
-    func signOut() {
-        CredentialStore.delete()
+    func signOut() throws {
+        signInAttempt = nil
+        try CredentialStore.delete()
         credentials = nil
         services = nil
         #if os(Windows)
@@ -187,6 +193,7 @@ import WinSDK
     /// Every way the app quits by choice runs this last. Steam keeps the port open until it restarts; it just won't open it again.
     /// On the main actor, so the connection's poll can't put the marker back before the process ends.
     func quitting(closePort: Bool = false) {
+        steam.stop()
         guard closePort || !Self.keepDebugPort else { return }
         do { try marker.remove(); Log.info("removed Steam's debug switch") } catch { Log.error("debug switch: \(error)") }
     }
@@ -208,7 +215,7 @@ import WinSDK
 
     /// The Settings dialog asked first. Quits once the bridge reply has had time to reach Steam.
     func uninstall() {
-        removeEverything()
+        removeEverything(keepingSocketForReply: true)
         Task {
             try? await Task.sleep(for: .seconds(1))
             exit(0)
@@ -216,16 +223,19 @@ import WinSDK
     }
 
     /// Returns what couldn't be removed, for the menu's Uninstall… to show.
-    @discardableResult private func removeEverything() -> [String] {
+    @discardableResult private func removeEverything(keepingSocketForReply: Bool = false) -> [String] {
         var left: [String] = []
-        steam.stop()
+        signInAttempt = nil
+        steam.stop(keepingSocketForReply: keepingSocketForReply)
         do { try marker.remove() } catch {  // first: the log goes next
             Log.error("debug switch: \(error)")
             left.append("Steam's debug switch, the file .cef-enable-remote-debugging in Steam's folder")
         }
         do {
-            try Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app), deleteCredentials: CredentialStore.delete,
-                                disableLogin: { try? LoginItem.set(false) })
+            try Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app),
+                                deleteCredentials: {
+                                    do { try CredentialStore.delete() } catch { left.append("Saved sign-in") }
+                                }, disableLogin: { try? LoginItem.set(false) })
         } catch {
             Log.error("uninstall: \(error)")
         }
@@ -235,7 +245,7 @@ import WinSDK
         try? FileManager.default.removeItem(at: DesktopEntry.file)
         let files = [AppPaths.data, DesktopEntry.file]
         #else
-        let files = [AppPaths.data, AppPaths.app].compactMap { $0 }
+        let files = [AppPaths.data, AppPaths.log, AppPaths.app].compactMap { $0 }
         #endif
         left += files.map(\.path).filter(FileManager.default.fileExists)
         return left
@@ -348,8 +358,9 @@ import WinSDK
         // Not Process: it hands the child every inheritable handle open here, and this child runs for good, holding them.
         var si = STARTUPINFOW(), pi = PROCESS_INFORMATION()
         si.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
-        let started = "\"\(executable)\"".withCString(encodedAs: UTF16.self) {
-            CreateProcessW(nil, UnsafeMutablePointer(mutating: $0), nil, nil, false, 0, nil, nil, &si, &pi)
+        var commandLine = Array("\"\(executable)\"".utf16) + [0]
+        let started = commandLine.withUnsafeMutableBufferPointer {
+            CreateProcessW(nil, $0.baseAddress, nil, nil, false, 0, nil, nil, &si, &pi)
         }
         if started { CloseHandle(pi.hProcess); CloseHandle(pi.hThread) }
         return started

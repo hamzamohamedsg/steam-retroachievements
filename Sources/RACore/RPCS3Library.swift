@@ -41,6 +41,9 @@ struct RPCS3Library {
     let directory, hdd, flash, games: URL
     let profile, language: String
     let registered: [String: String]
+    /// Where RPCS3 keeps which user is active, and when it was saved.
+    private let userFile: URL, userSaved: Date?
+    var isUserCurrent: Bool { LocalFile.modified(userFile.path) == userSaved }
     var home: URL { hdd.appendingPathComponent("home") }
     var trophies: URL { home.appendingPathComponent(profile + "/trophy") }
 
@@ -56,7 +59,8 @@ struct RPCS3Library {
         #else
         let home = FileManager.default.homeDirectoryForCurrentUser
         let sandboxed = home.appendingPathComponent(".var/app/net.rpcs3.RPCS3/config/rpcs3")
-        if exe.split(separator: "/").last == "flatpak" { return sandboxed }
+        // `flatpak run`, or the command Flatpak makes for the app.
+        if ["flatpak", "net.rpcs3.RPCS3"].contains(exe.split(separator: "/").last) { return sandboxed }
         if let portable = portable(beside: exe) { return portable }
         let config = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? home.appendingPathComponent(".config").path
         let native = URL(fileURLWithPath: config).appendingPathComponent("rpcs3")
@@ -109,7 +113,9 @@ struct RPCS3Library {
         flash = resolve("/dev_flash/", "dev_flash")
         games = resolve("/games/", "games")
         registered = config("games.yml")
-        let active = Self.fields(root.appendingPathComponent("GuiConfigs/persistent_settings.dat"), separator: "=")["active_user"]
+        userFile = root.appendingPathComponent("GuiConfigs/persistent_settings.dat")
+        userSaved = LocalFile.modified(userFile.path)
+        let active = Self.fields(userFile, separator: "=")["active_user"]
         profile = [selected, active].compactMap { $0 }.first(where: Self.validProfile) ?? "00000001"
         let languages = ["Japanese", "English (US)", "French", "Spanish", "German", "Italian", "Dutch", "Portuguese (Portugal)",
                          "Russian", "Korean", "Chinese (Traditional)", "Chinese (Simplified)", "Finnish", "Swedish", "Danish",
@@ -122,16 +128,18 @@ struct RPCS3Library {
         guard let bytes = PS3File.read(file), let text = String(data: bytes, encoding: .utf8) else { return [:] }
         func scalar(_ s: Substring) -> String {
             let v = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            if v.hasPrefix("\""), v.hasSuffix("\"") {
+            if v.count >= 2, v.hasPrefix("\""), v.hasSuffix("\"") {
                 return (try? JSONDecoder().decode(String.self, from: Data(v.utf8))) ?? String(v.dropFirst().dropLast())
             }
-            if v.hasPrefix("'"), v.hasSuffix("'") { return v.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'") }
+            if v.count >= 2, v.hasPrefix("'"), v.hasSuffix("'") { return v.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'") }
             return v.components(separatedBy: " #")[0]
         }
         var map = [String: String]()
         for line in text.split(whereSeparator: \.isNewline) {
-            let pair = line.split(separator: separator, maxSplits: 1)
-            guard pair.count == 2, !line.hasPrefix("#") else { continue }
+            let trimmed = line.drop(while: \.isWhitespace)
+            guard !trimmed.hasPrefix("#") else { continue }
+            let pair = trimmed.split(separator: separator, maxSplits: 1)
+            guard pair.count == 2 else { continue }
             let val = scalar(pair[1])
             if !val.isEmpty { map[scalar(pair[0])] = val }
         }
@@ -171,7 +179,8 @@ struct RPCS3Library {
         if image != nil, root.lastPathComponent != "PS3_GAME" { return nil }
         let sfo = PS3File.read(info).flatMap(PS3File.sfo)
         // An encrypted image whose details can't be read: RPCS3, which has the key, lists it by serial.
-        let listed = sfo == nil ? image.flatMap { image in registered.first { MatchStore.key($0.value) == MatchStore.key(image.path) }?.key } : nil
+        let same = { (url: URL) in MatchStore.key(url.resolvingSymlinksInPath().path) }
+        let listed = sfo == nil ? image.flatMap { image in registered.first { same(URL(fileURLWithPath: $0.value)) == same(image) }?.key } : nil
         guard let serial = sfo?["TITLE_ID"] ?? listed, Self.validSerial(serial),
               listed != nil || Self.categories.contains(sfo?["CATEGORY"] ?? "") && sfo?["BOOTABLE"] != "0" else { return nil }
         let folder = root.appendingPathComponent("USRDIR"), files = PS3File.children(folder)
@@ -227,8 +236,7 @@ struct RPCS3Library {
             return resolve(game)
         }
         let vfs = path.replacingOccurrences(of: "%RPCS3_VFS%:", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if vfs.hasPrefix("dev_hdd0/game/") { return game(at: hdd.appendingPathComponent(String(vfs.dropFirst(9)))) }
-        let url = URL(fileURLWithPath: path)
+        let url = vfs.hasPrefix("dev_hdd0/game/") ? hdd.appendingPathComponent(String(vfs.dropFirst(9))) : URL(fileURLWithPath: path)
         if let game = game(at: url) { return game }
         // The program of a game's update: RPCS3 starts the game it belongs to.
         guard let update = PS3File.read(Self.root(of: url).appendingPathComponent("PARAM.SFO")).flatMap(PS3File.sfo),
@@ -256,8 +264,9 @@ struct RPCS3Library {
                 let child = root.appendingPathComponent(name)
                 var dir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: child.path, isDirectory: &dir) else { continue }
-                // Opening a big .chd takes a moment: not the ones in another console's folder.
-                let isImage = name.lowercased().hasSuffix(".iso") || name.lowercased().hasSuffix(".chd") && !Self.otherConsoles.contains(root.lastPathComponent.lowercased())
+                // Opening a big .iso or .chd takes a moment: not the ones in another console's folder.
+                let lower = name.lowercased()
+                let isImage = (lower.hasSuffix(".iso") || lower.hasSuffix(".chd")) && !Self.otherConsoles.contains(root.lastPathComponent.lowercased())
                 if dir.boolValue || isImage {
                     visit(child, depth: dir.boolValue ? depth - 1 : 0)
                 }

@@ -28,34 +28,51 @@ final class DevToolsSocket: @unchecked Sendable {
         Self.receive(task, maximumMessageSize, continuation, Pieces())
     }
 
-    /// Foundation on Linux hands a message over as it comes off the wire, a few KB at a time, each piece as if it were a whole one.
-    /// Every DevTools message is one JSON object in plain ASCII, so the pieces are joined until they parse.
-    private final class Pieces: @unchecked Sendable {  // only the receive in progress uses it
+    /// Foundation on Linux can deliver a WebSocket message as many small strings. Each DevTools
+    /// message is a single JSON object. Track its outer braces, skipping quoted text and escapes,
+    /// so an incomplete fragment ending in '}' doesn't re-parse the whole object from the start.
+    final class Pieces: @unchecked Sendable {  // only the receive in progress uses it
         private var bytes = Data()
+        private var depth = 0
+        private var quoted = false
+        private var escaped = false
 
-        /// The text so far, once it's a whole message or over the limit; nil while more is to come.
-        func add(_ piece: String, limit: Int) -> String? {
-            #if os(Linux)
+        enum Message: Equatable { case more, tooBig, complete(String) }
+
+        func add(_ piece: String, limit: Int) -> Message {
+            guard piece.utf8.count <= limit - bytes.count else { return .tooBig }
+            for byte in piece.utf8 {
+                if escaped { escaped = false; continue }
+                if byte == UInt8(ascii: "\"") { quoted.toggle() }
+                else if quoted { escaped = byte == UInt8(ascii: "\\") }
+                else if byte == UInt8(ascii: "{") { depth += 1 }
+                else if byte == UInt8(ascii: "}") { depth -= 1 }
+            }
+            if bytes.isEmpty && depth == 0 && !quoted { return .complete(piece) }
             bytes.append(contentsOf: piece.utf8)
-            guard bytes.count > limit || (bytes.last == UInt8(ascii: "}") && (try? JSONSerialization.jsonObject(with: bytes)) != nil) else { return nil }
+            guard depth == 0, !quoted else { return .more }
             defer { bytes = Data() }
-            return String(decoding: bytes, as: UTF8.self)
-            #else
-            return piece
-            #endif
+            return .complete(String(decoding: bytes, as: UTF8.self))
         }
     }
 
     private static func receive(_ task: URLSessionWebSocketTask, _ limit: Int, _ continuation: AsyncStream<String>.Continuation, _ pieces: Pieces) {
         task.receive { result in
             guard case .success(let message) = result else { return continuation.finish() }
-            if case .string(let piece) = message, let text = pieces.add(piece, limit: limit) {
-                // URLSession's maximumMessageSize isn't enforced on every macOS (28 delivers 200 KB past a 10 KB limit).
-                guard text.utf8.count <= limit else {
+            if case .string(let piece) = message {
+                #if os(Linux)
+                let part = pieces.add(piece, limit: limit)
+                #else
+                // URLSession's maximumMessageSize isn't enforced on every macOS version.
+                let part: Pieces.Message = piece.utf8.count <= limit ? .complete(piece) : .tooBig
+                #endif
+                switch part {
+                case .complete(let text): continuation.yield(text)
+                case .more: break
+                case .tooBig:
                     task.cancel(with: .messageTooBig, reason: nil)
                     return continuation.finish()
                 }
-                continuation.yield(text)
             }
             receive(task, limit, continuation, pieces)
         }

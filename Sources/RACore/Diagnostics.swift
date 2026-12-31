@@ -30,10 +30,20 @@ enum Diagnostics {
     }
 
     /// The last lines of the log, or nil when there's no log file.
-    // shortcut: reads the whole file to keep its end; read only the tail if logs ever reach tens of MB
     static func lastLines(of file: URL?) -> String? {
-        guard let file, let data = try? Data(contentsOf: file) else { return nil }
-        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).suffix(logLines).joined(separator: "\n")
+        guard let file, let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        do {
+            let end = try handle.seekToEnd()
+            // Bound the work even if a long-running installation has a huge log. Never send a
+            // partial first line: it could start halfway through a query the scrubber needs to see.
+            let length = min(end, 512 * 1024)
+            try handle.seek(toOffset: end - length)
+            let data = try handle.read(upToCount: Int(length)) ?? Data()
+            var lines = String(decoding: data, as: UTF8.self).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)[...]
+            if end > length { lines = lines.dropFirst() }
+            return lines.filter { !$0.isEmpty }.suffix(logLines).joined(separator: "\n")
+        } catch { return nil }
     }
 
     static var operatingSystem: String {

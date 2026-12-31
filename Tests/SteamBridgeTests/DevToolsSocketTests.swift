@@ -107,6 +107,7 @@ struct DevToolsSocketTests {
         var errors: [String] = []
         steam.onError = { errors.append($0) }
         steam.start()
+        defer { steam.stop() }
         for _ in 0..<100 where steam.state != .connected { try await Task.sleep(for: .milliseconds(100)) }
         #expect(errors == [])
         let found = try await steam.evaluate("""
@@ -115,6 +116,13 @@ struct DevToolsSocketTests {
               .every((test) => window.__sra_modules.some((m) => Object.values(m).some((v) => { try { return !!test(v); } catch (_) { return false; } })))
             """)
         #expect(found as? Bool == true)
+
+        // Superseded injections must release their pending calls promptly, even without a reply.
+        let waiting = Task { @MainActor in _ = try await steam.evaluate("new Promise(resolve => setTimeout(resolve, 2000))") }
+        try await Task.sleep(for: .milliseconds(50))
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        #expect(try await steam.evaluate("2 + 3") as? Int == 5)
 
         // Steam can lose the script while the connection stays up: the next check puts it back.
         guard try await steam.evaluate("window.__sra.stub === true") as? Bool == true else { return }  // the app itself is running
@@ -146,3 +154,16 @@ struct DevToolsSocketTests {
                 "\(keys)")
     }
 }
+
+#if !os(Windows)
+@Test func joinsFragmentsAcrossQuotedBracesEscapesAndNestedObjects() {
+    let json = #"{"id":1,"value":[{"text":"\\\"}{{"},{"text":"{ }"}]}"#
+    let buffer = DevToolsSocket.Pieces()
+    for (i, ch) in json.enumerated() {
+        #expect(buffer.add(String(ch), limit: json.utf8.count) == (i + 1 == json.count ? .complete(json) : .more))
+    }
+    #expect(buffer.add("{\"id\":3}\n", limit: 20) == .complete("{\"id\":3}\n"))
+    #expect(buffer.add("{\"id\":", limit: 7) == .more)
+    #expect(buffer.add("5}", limit: 7) == .tooBig)
+}
+#endif

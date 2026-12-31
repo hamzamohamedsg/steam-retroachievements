@@ -31,7 +31,8 @@ enum PS3File {
     }
 
     static func sfo(_ data: Data) -> [String: String]? {
-        guard data.count >= 20, data.le(0) == 0x46535000 else { return nil }
+        // Real ones are a few kilobytes. In a big one, thousands of entries could each name all of it.
+        guard (20...65_536).contains(data.count), data.le(0) == 0x46535000 else { return nil }
         let keys = data.le(8), values = data.le(12), count = data.le(16)
         guard count <= 4096, 20 + count * 16 <= keys, keys <= values, values <= data.count else { return nil }
         var result = [String: String]()
@@ -50,7 +51,7 @@ enum PS3File {
         return result
     }
 
-    struct State: Equatable {
+    struct State: Equatable, Sendable {
         var earned: Bool
         var date: Date?
     }
@@ -251,7 +252,7 @@ final class TrophyMetadata: NSObject, XMLParserDelegate {
                 parser.abortParsing()
                 return
             }
-            trophy = Entry(id: id, grade: grade, hidden: a["hidden"] == "y", group: a["gid"])
+            trophy = Entry(id: id, grade: grade, hidden: a["hidden"]?.hasPrefix("y") == true, group: a["gid"])
         default: break
         }
     }

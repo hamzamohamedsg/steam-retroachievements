@@ -90,3 +90,19 @@ private func transport(noEntries: Bool = false) -> FakeTransport {
     _ = try await s.leaderboards(gameId: 1, now: start.addingTimeInterval(300))
     #expect(t.urls.count > fresh)
 }
+
+@Test func leaderboardPagesIncludeLaterScoresAndStopOnRepeats() async throws {
+    let t = FakeTransport { url in
+        let next = url.query?.contains("o=1") == true
+        let id = next ? 12 : 11
+        if url.lastPathComponent == "API_GetUserGameLeaderboards.php" {
+            return (Data(#"{"Total":2,"Results":[{"ID":\#(id),"Title":"Round","UserEntry":{"User":"Hamza","Score":2}}]}"#.utf8), 200)
+        }
+        // A server that repeats the last page even though Total is higher.
+        return (Data(#"{"Total":4,"Results":[{"ID":11,"Title":"Round","RankAsc":true,"Description":"","Format":"TIME"}]}"#.utf8), 200)
+    }
+    let client = RAClient(credentials: me, transport: t)
+    #expect(try await client.userGameLeaderboards(gameId: 1).map(\.id) == [11, 12])
+    #expect(try await client.gameLeaderboards(gameId: 1).map(\.id) == [11])
+    #expect(t.urls.count == 4)
+}

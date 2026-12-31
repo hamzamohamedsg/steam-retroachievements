@@ -52,7 +52,7 @@ enum Tray {
             RegisterClassW(&wc)
             // A hidden top-level window, never shown: it receives the icon's clicks and the TaskbarCreated broadcast, which
             // a message-only window never gets. At login the taskbar is often not up yet, so the first NIM_ADD fails and that broadcast re-adds it.
-            let hwnd = CreateWindowExW(0, className, nil, 0, 0, 0, 0, 0, nil, nil, instance, nil)
+            guard let hwnd = CreateWindowExW(0, className, nil, 0, 0, 0, 0, 0, nil, nil, instance, nil) else { return }
 
             addIcon(hwnd)
 
@@ -77,7 +77,7 @@ enum Tray {
     }
 
     /// Explorer broadcasts this when it restarts (or crashes), after which every notification-area icon is gone.
-    private static var taskbarCreated: UINT { "TaskbarCreated".withCString(encodedAs: UTF16.self) { RegisterWindowMessageW($0) } }
+    private static let taskbarCreated: UINT = "TaskbarCreated".withCString(encodedAs: UTF16.self) { RegisterWindowMessageW($0) }
 
     private static func notifyData(_ hwnd: HWND?) -> NOTIFYICONDATAW {
         var nid = NOTIFYICONDATAW()

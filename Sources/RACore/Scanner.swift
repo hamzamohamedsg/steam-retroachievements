@@ -37,9 +37,16 @@ public struct Installed: Sendable {
 
     /// The `libretro_directory` of a retroarch.cfg: `~` is the home folder, `:` the folder the cfg is in; nil when unset or `default`.
     static func libretroDirectory(config: String, configFolder: URL, home: URL) -> URL? {
-        guard let line = config.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("libretro_directory") }),
-              let eq = line.firstIndex(of: "=") else { return nil }
-        var value = line[line.index(after: eq)...].trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t"))
+        guard let line = config.split(whereSeparator: \.isNewline).first(where: {
+            $0.prefix { $0 != "=" }.trimmingCharacters(in: .whitespaces) == "libretro_directory"
+        }), let eq = line.firstIndex(of: "=") else { return nil }
+        var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        if let quote = value.first, quote == "\"" || quote == "'" {
+            guard let end = value.dropFirst().firstIndex(of: quote) else { return nil }
+            value = String(value[value.index(after: value.startIndex)..<end])
+        } else {
+            value = value.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
+        }
         if value.isEmpty || value == "default" { return nil }
         if value.hasPrefix("~") { value = home.path + value.dropFirst() }
         else if value.hasPrefix(":") { value = configFolder.path + value.dropFirst() }
@@ -164,23 +171,24 @@ public struct Scanner: Sendable {
     public func scan(folder: URL, existingRomPaths: Set<String>, consoleOverrides: [String: Int], emulatorOverrides: [Int: Emulator]) -> [ScanItem] {
         // Compare resolved paths: the enumerator reports /private/var for /var, for example.
         let resolve = { (p: String) in URL(fileURLWithPath: p).resolvingSymlinksInPath().path }
-        let folder = folder.resolvingSymlinksInPath()
-        let existingRomPaths = Set(existingRomPaths.map(resolve))
+        let existingRomPaths = Set(existingRomPaths.map { MatchStore.key(resolve($0)) })
         let consoleOverrides = Dictionary(consoleOverrides.map { (resolve($0.key), $0.value) }) { a, _ in a }
-        // PS3 disc images are listed with RPCS3's games.
-        return roms(in: folder).filter { url in
-            // Opening a big .chd takes a moment: not the ones in another console's folder.
-            if url.pathExtension.lowercased() == "chd", let known = folderConsole(for: url, root: folder), known != Consoles.ps3.id { return true }
-            return !PS3File.exists(url.appendingPathComponent("PS3_GAME/PARAM.SFO"))
-        }.compactMap { url in
-            let url = url.resolvingSymlinksInPath()
-            let path = url.path, title = Titles.display(Titles.clean(url.lastPathComponent))  // "Zelda, The" as "The Zelda"
-            guard let consoleId = console(for: url, root: folder, overrides: consoleOverrides) else {
+        var picks: [Int: (emulator: Emulator?, coreFile: String?, hint: String?)] = [:]
+        // Use the visible folder for console hints, even when it links to a differently named SD card directory.
+        return roms(in: folder).compactMap { url in
+            let ext = url.pathExtension.lowercased()
+            let known = folderConsole(for: url, root: folder)
+            // PS3 images appear with RPCS3's games. Don't probe every cartridge or open CHDs for other consoles.
+            if ext == "iso" || (ext == "chd" && (known == nil || known == Consoles.ps3.id)),
+               PS3File.read(url.appendingPathComponent("PS3_GAME/PARAM.SFO")).flatMap(PS3File.sfo) != nil { return nil }
+            let path = url.resolvingSymlinksInPath().path, title = Titles.display(Titles.clean(url.lastPathComponent))
+            guard let consoleId = known ?? console(for: path, overrides: consoleOverrides) else {
                 return ScanItem(romPath: path, title: title, consoleId: nil, emulator: nil, coreFile: nil, status: .chooseConsole)
             }
             // An image that can't be read may be encrypted, and RPCS3 may have its key. It can't start anything else, such as a .zip.
             if consoleId == Consoles.ps3.id, !["iso", "chd"].contains(url.pathExtension.lowercased()) { return nil }
-            let pick = pickEmulator(consoleId: consoleId, override: emulatorOverrides[consoleId])
+            let pick = picks[consoleId] ?? pickEmulator(consoleId: consoleId, override: emulatorOverrides[consoleId])
+            picks[consoleId] = pick
             guard let emulator = pick.emulator else {
                 return ScanItem(romPath: path, title: title, consoleId: consoleId, emulator: nil, coreFile: nil, status: .noEmulator(pick.hint ?? ""))
             }
@@ -209,8 +217,7 @@ public struct Scanner: Sendable {
 
     /// ROM files under `folder` with the console their folder name implies (nil if none), without reading or hashing any file.
     public func files(in folder: URL) -> [(romPath: String, folderConsoleId: Int?)] {
-        let folder = folder.resolvingSymlinksInPath()
-        return roms(in: folder).map { raw in
+        roms(in: folder).map { raw in
             (raw.resolvingSymlinksInPath().path, folderConsole(for: raw, root: folder))
         }
     }
@@ -284,7 +291,7 @@ public struct Scanner: Sendable {
 
     private func item(_ path: String, _ title: String, _ console: Int, _ e: Emulator, _ core: String?, _ existing: Set<String>) -> ScanItem {
         ScanItem(romPath: path, title: title, consoleId: console, emulator: e, coreFile: core,
-                 status: existing.contains(path) ? .alreadyInSteam : .ready)
+                 status: existing.contains(MatchStore.key(path)) ? .alreadyInSteam : .ready)
     }
 
     private func folderConsole(for url: URL, root: URL) -> Int? {
@@ -298,10 +305,9 @@ public struct Scanner: Sendable {
         return nil
     }
 
-    private func console(for url: URL, root: URL, overrides: [String: Int]) -> Int? {
-        if let c = folderConsole(for: url, root: root) { return c }
-        if let c = overrides[url.deletingLastPathComponent().path] { return c }
-        let fps = Set(hasher.allFingerprints(romPath: url.path).map(\.consoleId))
+    private func console(for path: String, overrides: [String: Int]) -> Int? {
+        if let c = overrides[(path as NSString).deletingLastPathComponent] { return c }
+        let fps = Set(hasher.allFingerprints(romPath: path).map(\.consoleId))
         return fps.count == 1 ? fps.first : nil
     }
 
@@ -331,17 +337,18 @@ public struct Scanner: Sendable {
                 }
             }
         }
-        let exactPaths = Set(files.map { $0.standardizedFileURL.path })
-        var lowerLookup: [String: String] = [:]
-        for u in files { lowerLookup[u.standardizedFileURL.path.lowercased()] = u.standardizedFileURL.path }
+        let manifests = files.filter { ["m3u", "cue", "gdi"].contains($0.pathExtension.lowercased()) }
+        let paths = manifests.isEmpty ? [] : files.map { $0.standardizedFileURL.path }
+        let exactPaths = Set(paths)
+        let lowerLookup = Dictionary(paths.map { ($0.lowercased(), $0) }) { a, _ in a }
 
         var hiddenPaths = Set<String>()
         var fallbackM3UFolders = Set<String>()
         var fallbackSheetFolders = Set<String>()
 
         func markHidden(_ ref: String, relativeTo sheetURL: URL) {
-            let clean = ref.replacingOccurrences(of: "\\", with: "/")
-            let resolved = sheetURL.deletingLastPathComponent().appendingPathComponent(clean).standardizedFileURL.path
+            let resolved = Self.referencedURL(ref, in: sheetURL).path
+            guard resolved != sheetURL.standardizedFileURL.path else { return }
             if exactPaths.contains(resolved) {
                 hiddenPaths.insert(resolved)
             } else if let hit = lowerLookup[resolved.lowercased()] {
@@ -350,12 +357,12 @@ public struct Scanner: Sendable {
         }
 
         // Read only small playlist/sheet text files, never ROMs.
-        for file in files {
+        for file in manifests {
             let ext = file.pathExtension.lowercased()
             let folderKey = file.deletingLastPathComponent().standardizedFileURL.path
             if ext == "m3u" {
-                if let text = Self.readSmallText(file) {
-                    for entry in Self.parseM3U(text) { markHidden(entry, relativeTo: file) }
+                if let entries = Self.playlistEntries(file) {
+                    for entry in entries { markHidden(entry, relativeTo: file) }
                 } else {
                     fallbackM3UFolders.insert(folderKey)
                 }
@@ -378,28 +385,37 @@ public struct Scanner: Sendable {
         return files.filter { u in
             let ext = u.pathExtension.lowercased()
             guard !ext.isEmpty, !Self.skipped.contains(ext), !ext.hasPrefix("state") else { return false }  // game.state1
-            let stdPath = u.standardizedFileURL.path
-            let folderKey = u.deletingLastPathComponent().standardizedFileURL.path
-            if fallbackM3UFolders.contains(folderKey) && ext != "m3u" { return false }
-            if fallbackSheetFolders.contains(folderKey) && fallbackTrackExts.contains(ext) { return false }
-            return !hiddenPaths.contains(stdPath)
+            if !fallbackM3UFolders.isEmpty || !fallbackSheetFolders.isEmpty {
+                let folderKey = u.deletingLastPathComponent().standardizedFileURL.path
+                if fallbackM3UFolders.contains(folderKey) && ext != "m3u" { return false }
+                if fallbackSheetFolders.contains(folderKey) && fallbackTrackExts.contains(ext) { return false }
+            }
+            return hiddenPaths.isEmpty || !hiddenPaths.contains(u.standardizedFileURL.path)
         }.sorted { $0.path < $1.path }
     }
 
     /// Reads small text manifests (`.m3u`, `.cue`, `.gdi`); returns nil if unreadable or binary (e.g. contains NUL bytes).
     private static func readSmallText(_ url: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        guard RomHasher.precheck(url.path) == nil, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: 256 * 1024) else { return nil }
         if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
             return String(data: data, encoding: .utf16)
         }
         if data.contains(0) { return nil }
-        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+        let bytes = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data
+        return String(data: bytes, encoding: .utf8) ?? String(data: bytes, encoding: .isoLatin1)
     }
 
-    private static func parseM3U(_ text: String) -> [String] {
-        text.split(whereSeparator: \.isNewline).compactMap { raw in
+    static func referencedURL(_ ref: String, in sheet: URL) -> URL {
+        let path = ref.replacingOccurrences(of: "\\", with: "/")
+        let url = EmulatorFinder.isAbsolutePath(path) ? URL(fileURLWithPath: path) : sheet.deletingLastPathComponent().appendingPathComponent(path)
+        return url.standardizedFileURL
+    }
+
+    static func playlistEntries(_ url: URL) -> [String]? {
+        guard let text = readSmallText(url) else { return nil }
+        return text.split(whereSeparator: \.isNewline).compactMap { raw in
             var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix("#") { return nil }
             // RetroArch allows `disc1.chd|Disc 1` labels.

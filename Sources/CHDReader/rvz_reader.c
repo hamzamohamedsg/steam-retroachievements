@@ -241,8 +241,13 @@ static void rvz_close(void* handle) {
 
 static void rvz_seek(void* handle, int64_t offset, int origin) {
   rvz_t* h = (rvz_t*)handle;
-  int64_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? (int64_t)h->position : (int64_t)h->iso_size;
-  if (base + offset >= 0) h->position = (uint64_t)(base + offset);
+  uint64_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? h->position : h->iso_size;
+  if (offset < 0) {
+    uint64_t back = (uint64_t)(-(offset + 1)) + 1;
+    if (back <= base) h->position = base - back;
+  } else if ((uint64_t)offset <= UINT64_MAX - base) {
+    h->position = base + (uint64_t)offset;
+  }
 }
 
 static int64_t rvz_tell(void* handle) {
@@ -251,6 +256,7 @@ static int64_t rvz_tell(void* handle) {
 
 /* Reads a table, which is compressed with the file's method, and returns it decoded (NULL on damage). */
 static uint8_t* read_table(rvz_t* h, uint64_t offset, uint32_t stored, size_t size) {
+  if (offset > h->file_size || stored > h->file_size - offset) return NULL;
   uint8_t* in = (uint8_t*)malloc(stored ? stored : 1);
   uint8_t* out = (uint8_t*)malloc(size ? size : 1);
   int ok = in && out && read_at(h, offset, in, stored) && decompress(h, h->method, in, stored, out, size);
@@ -274,7 +280,9 @@ static int load_tables(rvz_t* h) {
   uint32_t props_size, i;
 
   if (utf8_fseek(h->file, 0, SEEK_END) != 0) return 0;
-  h->file_size = (uint64_t)utf8_ftell(h->file);
+  int64_t file_end = utf8_ftell(h->file);
+  if (file_end < 0) return 0;
+  h->file_size = (uint64_t)file_end;
   if (!read_at(h, 0, header, sizeof(header))) return 0;
 
   if (memcmp(header, "RVZ\x01", 4) != 0 || be32(header + 0x08) > SUPPORTED_VERSION || be32(header + 0x0C) < DISC_BYTES) return 0;
@@ -304,8 +312,13 @@ static int load_tables(rvz_t* h) {
   for (i = 0; h->raw && i < h->raw_count; i++) {
     const uint8_t* p = table + (size_t)i * RAW_ENTRY_BYTES;
     uint64_t offset = be64(p), rounded = offset & ~(uint64_t)(SECTOR_BYTES - 1);
+    uint64_t raw_size = be64(p + 8), lead = offset - rounded;
+    if (raw_size > UINT64_MAX - lead) {
+      free(table);
+      return 0;
+    }
     h->raw[i].offset = rounded;
-    h->raw[i].size = be64(p + 8) + (offset - rounded);  /* the spec's rule for the first entry, which starts at 0x80 */
+    h->raw[i].size = raw_size + lead;  /* the spec's rule for the first entry, which starts at 0x80 */
     h->raw[i].group = be32(p + 16);
     h->raw[i].groups = be32(p + 20);
     if (h->raw[i].group > h->group_count || h->raw[i].groups > h->group_count - h->raw[i].group) {

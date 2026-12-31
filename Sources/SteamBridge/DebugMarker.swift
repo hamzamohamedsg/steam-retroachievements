@@ -100,9 +100,10 @@ public func runProcessData(_ exe: String, _ args: [String], directory: URL? = ni
         si.StartupInfo.hStdOutput = writeEnd  // no stdin or stderr: these programs read nothing, and their errors aren't needed
         si.lpAttributeList = list
         let flags = DWORD(CREATE_NO_WINDOW) | DWORD(EXTENDED_STARTUPINFO_PRESENT)
+        var commandLine = Array(windowsCommandLine([exe] + args).utf16) + [0]
         return withUnsafeMutablePointer(to: &si) { $0.withMemoryRebound(to: STARTUPINFOW.self, capacity: 1) { startup in
-            windowsCommandLine([exe] + args).withCString(encodedAs: UTF16.self) { line in
-                withWide(cwd) { CreateProcessW(nil, UnsafeMutablePointer(mutating: line), nil, nil, true, flags, nil, $0, startup, &pi) }
+            commandLine.withUnsafeMutableBufferPointer { line in
+                withWide(cwd) { CreateProcessW(nil, line.baseAddress, nil, nil, true, flags, nil, $0, startup, &pi) }
             }
         } }
     }()
@@ -129,7 +130,12 @@ public func runProcessData(_ exe: String, _ args: [String], directory: URL? = ni
     p.currentDirectoryURL = directory
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { return (-1, Data()) }
+    do { try p.run() } catch {
+        try? out.fileHandleForReading.close()
+        try? out.fileHandleForWriting.close()
+        return (-1, Data())
+    }
+    defer { try? out.fileHandleForReading.close() }
     let data = out.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     return (p.terminationStatus, data)

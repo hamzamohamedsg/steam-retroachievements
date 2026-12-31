@@ -1,43 +1,41 @@
 import Foundation
-#if os(Windows)
-import WinSDK
-#endif
 
 /// Local, read-only. Serial identifies the game, TROPDIR identifies its sets,
 /// and the selected user owns the state. No title guesses or RA match records.
-struct RPCS3Trophies {
+struct RPCS3Trophies: LocalSource {
     let library: RPCS3Library
     let game: RPCS3Game
 
-    struct Snapshot: Equatable {
+    struct Snapshot: LocalSnapshot {
         var profile: String
         var states: [String: PS3File.State]
         var sets: [String]
         /// Installed sets whose state can't be read right now.
         var unreadable = Set<String>()
 
+        var isComplete: Bool { unreadable.isEmpty }
         func states(of id: String) -> [String: PS3File.State] { states.filter { $0.key.hasPrefix("rpcs3:\(id):") } }
+
+        /// A set RPCS3 is writing keeps what it last said.
+        mutating func mergeUnreadable(from previous: Self) {
+            guard previous.profile == profile else { return }
+            for id in unreadable {
+                let kept = previous.states(of: id)
+                if !kept.isEmpty { states.merge(kept) { $1 }; unreadable.remove(id) }
+            }
+        }
     }
+
+    var clockOffset: TimeInterval { library.clockOffset(game.serial) }
 
     private func folder(_ id: String) -> URL { library.trophies.appendingPathComponent(id) }
     private func key(_ id: String, _ number: Int) -> String { "rpcs3:\(id):\(number)" }
 
-    /// When each set's state was last saved, by the file that holds it. On Windows a save fails while anyone has that file open, even to
-    /// ask its date, and RPCS3 doesn't try again: the trophy would be lost. So this asks the folder, which is never in the way.
+    /// When each set's state was last saved, asked of the folder on Windows so RPCS3's save never fails.
     func saved() -> [String: Date?] {
         Dictionary(uniqueKeysWithValues: game.sets.keys.map { id in
             let path = folder(id).appendingPathComponent("TROPUSR.DAT").path
-            #if os(Windows)
-            var found = WIN32_FIND_DATAW()
-            // The prefix: without it, Windows doesn't find paths over 260 characters.
-            let name = path.dropFirst().hasPrefix(":") ? #"\\?\"# + path.replacingOccurrences(of: "/", with: #"\"#) : path
-            guard let handle = (Array(name.utf16) + [0]).withUnsafeBufferPointer({ FindFirstFileW($0.baseAddress, &found) }), handle != INVALID_HANDLE_VALUE else { return (path, nil) }
-            FindClose(handle)
-            let ticks = UInt64(found.ftLastWriteTime.dwHighDateTime) << 32 | UInt64(found.ftLastWriteTime.dwLowDateTime)
-            return (path, Date(timeIntervalSince1970: Double(ticks) / 1e7 - 11_644_473_600))
-            #else
-            return (path, (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)
-            #endif
+            return (path, LocalFile.modified(path))
         })
     }
 
@@ -68,7 +66,6 @@ struct RPCS3Trophies {
         p.state = "error"
         p.message = "Trophy data is incomplete or busy. Waiting for RPCS3."
         guard let snapshot else { return p }
-        let full = PanelBuilder.formatter(.medium, .short, .current, .current)
         let day = PanelBuilder.dayText(.current, .current)
         var rows = [PanelPayload.Row](), skipped = 0
         for id in snapshot.sets {
@@ -83,6 +80,15 @@ struct RPCS3Trophies {
                 p.message = "Trophy information unavailable. Start this game in RPCS3 to install its trophies."
                 skipped += 1
                 continue
+            }
+            // Found by the English names, which the usual list has whatever language is shown. Not from the archive for a
+            // whole library at once (no `artwork`): it can be big.
+            var percents = RPCS3Rarity.shared.percents(metadata.entries)
+            for inGame in artwork ? [false, true] : [false] {
+                for name in ["TROP_01.SFM", "TROP_18.SFM", "TROP.SFM", "TROPCONF.SFM"] where percents.isEmpty {
+                    guard let list = (inGame ? archive?[name] : PS3File.read(dir.appendingPathComponent(name))).flatMap(TrophyMetadata.parse) else { continue }
+                    percents = RPCS3Rarity.shared.percents(list.entries)
+                }
             }
             for entry in metadata.entries {
                 let identifier = key(id, entry.id)
@@ -100,8 +106,8 @@ struct RPCS3Trophies {
                                   description: hidden ? "Earn this trophy to reveal its details." : entry.detail,
                                   grade: entry.grade, group: group ?? (game.sets.count > 1 ? id : nil),
                                   badgeURL: image ?? "", unlocked: unlocked, hardcore: false,
-                                  unlockedText: date.map { "Earned " + full.string(from: $0) },
-                                  unlockedDay: date.map(day), unlockedAt: date.map { Int($0.timeIntervalSince1970) }, missable: false))
+                                  rarityText: percents[entry.id].map(RPCS3Rarity.text),
+                                  unlockedDay: date.map(day), rarity: percents[entry.id].map(Double.init), unlockedAt: date.map { Int($0.timeIntervalSince1970) }, missable: false))
             }
         }
         guard !rows.isEmpty else { return p }
@@ -119,81 +125,5 @@ struct RPCS3Trophies {
     }
 }
 
-struct RPCS3Session {
-    var previous: RPCS3Trophies.Snapshot?
-    var announced = Set<String>()
-    var since: Date
-
-    /// `offset`: how far the clock that dates the trophies is ahead.
-    mutating func changes(_ current: RPCS3Trophies.Snapshot, now: Date, offset: TimeInterval = 0) -> Set<String> {
-        defer { previous = current }
-        if let previous, previous.profile != current.profile {
-            since = now
-            announced.removeAll()
-            return []
-        }
-        var fresh = Set<String>()
-        // The first look comes a few seconds after the game started: what was earned in between is new too.
-        for (key, state) in current.states where state.earned && previous?.states[key]?.earned != true {
-            // Imports and RPCN sync can add historical entries mid-session.
-            guard let date = state.date?.addingTimeInterval(-offset), date >= since, date <= now.addingTimeInterval(2),
-                  announced.insert(key).inserted else { continue }
-            fresh.insert(key)
-        }
-        return fresh
-    }
-}
-
-/// One watcher per running Steam shortcut. No background work while idle.
-actor RPCS3Monitor {
-    struct Update: Encodable {
-        var panel: PanelPayload?
-        var unlocks: [String] = []
-        /// The game has to be looked up again: the settings changed, or it wasn't found.
-        var restart = false
-    }
-    private var sessions = [UInt32: RPCS3Session]()
-    private var running = [UInt32: RPCS3Trophies]()
-    private var read = [UInt32: [String: Date?]]()
-
-    /// What this shortcut was found to be when it started.
-    func provider(_ appid: UInt32) -> RPCS3Trophies? { running[appid] }
-
-    func reset(_ appid: UInt32? = nil) {
-        if let appid {
-            sessions[appid] = nil
-            running[appid] = nil
-            read[appid] = nil
-        } else {
-            sessions.removeAll()
-            running.removeAll()
-            read.removeAll()
-        }
-    }
-
-    /// `since`: when the game started.
-    func poll(_ provider: RPCS3Trophies, appid: UInt32, start: Bool, since: Date? = nil) -> Update {
-        if start { reset(appid) }
-        running[appid] = provider
-        // Opens the files only after a save, and once it's over: the Platinum is saved right after the last trophy.
-        let saved = provider.saved()
-        if !start, saved == read[appid] || saved.values.contains(where: { $0.map { abs($0.timeIntervalSinceNow) < 1 } ?? false }) { return Update() }
-        guard var current = provider.snapshot() else { return Update() }
-        read[appid] = current.unreadable.isEmpty ? saved : nil
-        // A set RPCS3 is writing keeps what it last said.
-        if let previous = sessions[appid]?.previous, previous.profile == current.profile {
-            for id in current.unreadable {
-                let kept = previous.states(of: id)
-                if !kept.isEmpty { current.states.merge(kept) { $1 }; current.unreadable.remove(id) }
-            }
-        }
-        guard sessions[appid]?.previous != current else { return Update() }
-        let panel = provider.panel(current)
-        guard panel.state != "error" else { read[appid] = nil; return Update() }
-        let now = Date()
-        var session = sessions[appid] ?? RPCS3Session(since: since ?? now)
-        let fresh = session.changes(current, now: now, offset: provider.library.clockOffset(provider.game.serial))
-        sessions[appid] = session
-        return Update(panel: panel, unlocks: Array(fresh))
-    }
-}
+typealias RPCS3Session = LocalSession<RPCS3Trophies>
+typealias RPCS3Monitor = LocalMonitor<RPCS3Trophies>

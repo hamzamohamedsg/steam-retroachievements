@@ -102,12 +102,17 @@ func markerRemovalContinuesPastFailures() throws {
 
 @Test func picksSharedJSContext() throws {
     let json = #"""
-    [{"id":"a","title":"Steam","type":"page","webSocketDebuggerUrl":"ws://x/a"},
-     {"id":"b","title":"SharedJSContext","type":"page","webSocketDebuggerUrl":"ws://x/b"},
+    [{"id":"a","title":"Steam","type":"page","webSocketDebuggerUrl":"ws://127.0.0.1:8080/devtools/page/a"},
+     {"id":"b","title":"SharedJSContext","type":"page","webSocketDebuggerUrl":"ws://127.0.0.1:8080/devtools/page/b"},
      {"id":"c","title":"Friends List","type":"page"}]
     """#
     let targets = try JSONDecoder().decode([CDPTarget].self, from: Data(json.utf8))
     #expect(SteamConnection.sharedJSContext(in: targets)?.id == "b")
+    let others = ["ws://elsewhere.test:8080/devtools/page/b", "ws://127.0.0.1:4321/devtools/page/b", "ws://127.0.0.1:8080/other"].map {
+        CDPTarget(id: "x", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: $0)
+    }
+    #expect(SteamConnection.sharedJSContext(in: others) == nil)
+    #expect(SteamConnection.sharedJSContext(in: others + targets)?.id == "b")
 }
 
 @Test func decideRules() {

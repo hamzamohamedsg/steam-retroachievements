@@ -20,8 +20,16 @@ int zip_first_file(const void* zip, size_t zip_size, size_t limit, char** name, 
   for (index = 0; index < mz_zip_reader_get_num_files(&archive); index++) {
     mz_zip_archive_file_stat stat;
     if (mz_zip_reader_is_file_a_directory(&archive, index)) continue;
+    if (!mz_zip_reader_file_stat(&archive, index, &stat)) break;
+    /* Finder includes these sidecars in archives, sometimes before the actual cartridge. */
+    const char* slash = strrchr(stat.m_filename, '/');
+    const char* backslash = strrchr(stat.m_filename, '\\');
+    const char* sep = slash && backslash ? (slash > backslash ? slash : backslash) : (slash ? slash : backslash);
+    const char* leaf = sep ? sep + 1 : stat.m_filename;
+    if (!stat.m_uncomp_size || !strncmp(stat.m_filename, "__MACOSX/", 9) || !strncmp(stat.m_filename, "__MACOSX\\", 9) ||
+        !strncmp(leaf, "._", 2) || !strcmp(leaf, ".DS_Store")) continue;
     /* The header states the size, so this check comes before anything is allocated for it. */
-    if (mz_zip_reader_file_stat(&archive, index, &stat) && stat.m_uncomp_size <= limit) {
+    if (stat.m_uncomp_size <= limit) {
       size_t length = 0;
       void* out = mz_zip_reader_extract_to_heap(&archive, index, &length, 0);
       char* copy = (char*)malloc(strlen(stat.m_filename) + 1);

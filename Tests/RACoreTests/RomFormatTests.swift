@@ -225,4 +225,17 @@ private func rvzHashesLikeThePlainDisc(codec: Codec) throws {
     #expect(RomHasher().fingerprint(romPath: try write(good.prefix(0x60), as: "b.rvz").path, consoleId: 16) == .unsupportedFormat)
     // Cutting into the group data fails partway through hashing, after rcheevos has already started.
     #expect(RomHasher().fingerprint(romPath: try write(good.prefix(good.count - 0x4000), as: "c.rvz").path, consoleId: 16) == .unsupportedFormat)
+    // A corrupt raw table size past EOF must fail immediately without attempting a multi-gigabyte allocation.
+    var hugeTable = good
+    hugeTable.replaceSubrange((0x48 + 0xC0)..<(0x48 + 0xC4), with: be32(0xFFFF_FFFF))
+    #expect(RomHasher().fingerprint(romPath: try write(hugeTable, as: "huge.rvz").path, consoleId: 16) == .unsupportedFormat)
+}
+
+@Test func unicodeChdPathHashesLikeAscii() throws {
+    let source = try archive("ps1-cooked", "chd")
+    let folder = tempDir().appendingPathComponent("Étoile 星")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let copy = folder.appendingPathComponent("Pokémon.chd")
+    try FileManager.default.copyItem(at: source, to: copy)
+    #expect(RomHasher().fingerprint(romPath: copy.path, consoleId: 12) == RomHasher().fingerprint(romPath: source.path, consoleId: 12))
 }

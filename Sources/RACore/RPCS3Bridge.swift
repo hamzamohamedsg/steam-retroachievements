@@ -10,8 +10,6 @@ extension BridgeHandler {
         var consoleIcons, firmware: Bool
     }
     struct PS3Selection: Decodable { var directory, profile: String?; var consoleIcons: Bool? }
-    struct PS3Poll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
-    struct PS3Progress: Encodable { var appid: UInt32; var unlocked, total: Int }
 
     private var ps3File: URL? { folderFile?.deletingLastPathComponent().appendingPathComponent("rpcs3.json") }
 
@@ -69,33 +67,19 @@ extension BridgeHandler {
     /// `known`: what this shortcut is already running, so a poll only looks up whose trophies to read.
     /// `detected`: the RPCS3 on this computer, for a shortcut that starts a launcher script (EmuDeck) rather than RPCS3 itself.
     func ps3Provider(_ shortcut: ShortcutInfo, known: RPCS3Trophies? = nil, detected: () -> String?) -> RPCS3Trophies? {
+        if let known, known.library.isUserCurrent { return known }
         guard let launch = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions),
               launch.emulator == .rpcs3, let target = launch.romPath else { return nil }
         let config = RPCS3Settings.load(ps3File)
         func automatic() -> URL? {
             let own = EmulatorLaunch.extractLauncher(exe: shortcut.exe, launchOptions: shortcut.launchOptions)
-            let exe = own.flatMap { $0.isWrapperScript ? nil : $0.launcher.exe } ?? detected() ?? shortcut.exe
+            let exe = own.flatMap { $0.isWrapperScript ? nil : $0.launcher.exe } ?? detected() ?? EmulatorLaunch.tokenize(shortcut.exe).first ?? shortcut.exe
             return RPCS3Library.defaultDirectory(exe: exe)
         }
         guard let root = known?.library.directory ?? config.directory.map({ URL(fileURLWithPath: $0) }) ?? automatic() else { return nil }
-        let args = EmulatorLaunch.tokenize(shortcut.exe) + EmulatorLaunch.tokenize(shortcut.launchOptions)
-        let user = args.firstIndex(of: "--user-id").flatMap { args.dropFirst($0 + 1).first }
-            ?? args.first { $0.hasPrefix("--user-id=") }.map { String($0.dropFirst(10)) }
-        let library = RPCS3Library(directory: root, profile: config.profile ?? user)
+        let library = RPCS3Library(directory: root, profile: config.profile ?? launch.userID)
         guard let game = known?.game ?? library.resolve(target) else { return nil }
         return RPCS3Trophies(library: library, game: game)
-    }
-
-    func ps3Progress(_ shortcuts: [ShortcutInfo]) -> [PS3Progress] {
-        lazy var program = detectedRPCS3()
-        return shortcuts.compactMap { shortcut in
-            guard Self.isPS3(shortcut) else { return nil }
-            // Its game is gone, or the data folder changed: no count, rather than the last one.
-            guard let provider = ps3Provider(shortcut, detected: { program }) else { return PS3Progress(appid: shortcut.appid, unlocked: 0, total: 0) }
-            let panel = provider.panel(provider.snapshot(), artwork: false)
-            guard panel.state != "error" else { return nil }
-            return PS3Progress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count)
-        }
     }
 
     func ps3Rows(_ installed: Installed, folders: [FolderRow], shortcuts: [ShortcutLine]) -> [ScanRow] {

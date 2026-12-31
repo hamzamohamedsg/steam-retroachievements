@@ -76,21 +76,28 @@ private struct RAPage<T: Codable>: Codable {
 extension RAClient {
     static let leaderboardPage = 500  // RA's maximum
 
-    public func gameLeaderboards(gameId: Int) async throws -> [RALeaderboard] {
-        var all: [RALeaderboard] = []
+    private func pages<T: Codable>(_ endpoint: String, params: [String: String], id: KeyPath<T, Int>) async throws -> [T] {
+        var all: [T] = [], seen = Set<Int>(), offset = 0
         while true {
-            let page = try decodeISO(RAPage<RALeaderboard>.self, try await request("API_GetGameLeaderboards.php",
-                ["i": "\(gameId)", "c": "\(Self.leaderboardPage)", "o": "\(all.count)"]))
-            all += page.results
-            if page.results.isEmpty || all.count >= page.total { return all }
+            var query = params
+            query["c"] = "\(Self.leaderboardPage)"
+            query["o"] = "\(offset)"
+            let page = try decodeISO(RAPage<T>.self, try await request(endpoint, query))
+            let before = all.count
+            for board in page.results where seen.insert(board[keyPath: id]).inserted { all.append(board) }
+            offset += page.results.count
+            if all.count == before || offset >= page.total { return all }
         }
+    }
+
+    public func gameLeaderboards(gameId: Int) async throws -> [RALeaderboard] {
+        try await pages("API_GetGameLeaderboards.php", params: ["i": "\(gameId)"], id: \.id)
     }
 
     /// Only the leaderboards the user has a score on.
     public func userGameLeaderboards(gameId: Int) async throws -> [RAUserLeaderboard] {
         do {
-            return try decodeISO(RAPage<RAUserLeaderboard>.self, try await request("API_GetUserGameLeaderboards.php",
-                ["i": "\(gameId)", "u": credentials.username, "c": "\(Self.leaderboardPage)"])).results
+            return try await pages("API_GetUserGameLeaderboards.php", params: ["i": "\(gameId)", "u": credentials.username], id: \.id)
         } catch RAError.http(422) {
             return []  // RA's answer for "User has no leaderboards on this game"
         }
@@ -156,30 +163,33 @@ public enum LeaderboardBuilder {
     public static func set(gameId: Int, boards: [RALeaderboard], mine: [RAUserLeaderboard], totals: [Int: Int], username: String,
                            timeZone: TimeZone = .current, locale: Locale = .current) -> LeaderboardSet {
         let byId = Dictionary(mine.map { ($0.id, $0.userEntry) }) { a, _ in a }, day = PanelBuilder.dayText(timeZone, locale)
+        let dates = PanelBuilder.formatter(.medium, .none, timeZone, locale)
         return LeaderboardSet(gameId: gameId, boards: boards.filter { ($0.state ?? "active") == "active" }.map { b in
             let total = totals[b.id], my = byId[b.id], set = my?.date.flatMap(parseDate)
             return .init(id: b.id, title: b.title, description: b.description, kind: timeFormats.contains(b.format.uppercased()) ? "time" : "score",
-                         lowerIsBetter: b.rankAsc, top: b.topEntry.map { entry($0, rank: 1, username: username, timeZone: timeZone, locale: locale) },
-                         mine: my.map { entry($0, username: username, timeZone: timeZone, locale: locale) }, total: total,
+                         lowerIsBetter: b.rankAsc, top: b.topEntry.map { entry($0, rank: 1, username: username, dates: dates) },
+                         mine: my.map { entry($0, username: username, dates: dates) }, total: total,
                          topPercent: topPercent(rank: my?.rank, total: total), url: "https://retroachievements.org/leaderboardinfo.php?i=\(b.id)",
                          mineAt: set.map { Int($0.timeIntervalSince1970) }, mineDay: set.map(day))
         })
     }
 
     public static func entry(_ e: RALeaderboardEntry, rank: Int? = nil, username: String, timeZone: TimeZone = .current, locale: Locale = .current) -> LeaderboardSet.Entry {
-        let f = DateFormatter()
-        f.dateStyle = .medium; f.timeStyle = .none; f.timeZone = timeZone; f.locale = locale
-        return .init(rank: e.rank ?? rank, user: e.user, score: e.formattedScore, avatarURL: "\(PanelBuilder.media)/UserPic/\(e.user).png",
-                     dateText: e.date.flatMap(parseDate).map(f.string(from:)), isMe: e.user.caseInsensitiveCompare(username) == .orderedSame)
+        entry(e, rank: rank, username: username, dates: PanelBuilder.formatter(.medium, .none, timeZone, locale))
+    }
+
+    static func entry(_ e: RALeaderboardEntry, rank: Int? = nil, username: String, dates: DateFormatter) -> LeaderboardSet.Entry {
+        .init(rank: e.rank ?? rank, user: e.user, score: e.formattedScore, avatarURL: "\(PanelBuilder.media)/UserPic/\(e.user).png",
+                     dateText: e.date.flatMap(parseDate).map(dates.string(from:)), isMe: e.user.caseInsensitiveCompare(username) == .orderedSame)
     }
 
     /// "Top 1%" for the leader; never 0, and 100 only for last place.
     static func topPercent(rank: Int?, total: Int?) -> Int? {
-        guard let rank, let total, total > 0 else { return nil }
-        return min(100, max(1, Int((Double(rank) * 100 / Double(total)).rounded(.up))))
+        guard let rank, let total, total > 0, rank > 0 else { return nil }
+        return Int(min(100, (Double(rank) * 100 / Double(total)).rounded(.up)))
     }
 
-    static func parseDate(_ s: String) -> Date? { ISO8601DateFormatter().date(from: s) }
+    static func parseDate(_ s: String) -> Date? { RADate.parse(s) }
 }
 
 extension Services {
@@ -218,7 +228,8 @@ extension Services {
 
     func leaderboardEntries(id: Int, offset: Int, count: Int) async throws -> LeaderboardEntriesPage {
         let page = try await client.leaderboardEntries(leaderboardId: id, offset: offset, count: min(count, 100))
-        return .init(total: page.total, entries: page.results.map { LeaderboardBuilder.entry($0, username: client.credentials.username) })
+        let dates = PanelBuilder.formatter(.medium, .none, .current, .current)
+        return .init(total: page.total, entries: page.results.map { LeaderboardBuilder.entry($0, username: client.credentials.username, dates: dates) })
     }
 
     /// Scores the user sent to the games' leaderboards since `since`.

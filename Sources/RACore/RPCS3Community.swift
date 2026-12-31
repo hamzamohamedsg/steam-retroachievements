@@ -27,7 +27,7 @@ final class PS3Titles: @unchecked Sendable {
 
     func load(_ directory: URL) -> Self {
         let file = directory.appendingPathComponent("GuiConfigs/compat_database.dat")
-        let date = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        let date = LocalFile.modified(file.path)
         lock.withLock {
             guard path != file.path || saved != date else { return }
             (path, saved, names) = (file.path, date, [:])

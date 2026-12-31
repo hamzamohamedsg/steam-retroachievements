@@ -84,3 +84,26 @@ func unreadableFileIsBlocked() throws {
     let all = RomHasher().allFingerprints(romPath: writeNES(tempDir()).path)
     #expect(all.contains(ConsoleHash(consoleId: 7, hash: md5(payload))))
 }
+
+#if !os(Windows)
+@Test func zipSkipsEmptyEntriesAndMacMetadata() throws {
+    let root = tempDir()
+    writeNES(root)
+    try Data().write(to: root.appendingPathComponent("empty"))
+    touch(root, "__MACOSX/._game.nes")
+    #expect(run("/usr/bin/zip", ["-q", "game.zip", "empty", "__MACOSX/._game.nes", "game.nes"], in: root) == 0)
+    #expect(RomHasher.firstZipEntry(root.appendingPathComponent("game.zip").path)?.0 == "game.nes")
+}
+#endif
+
+@Test func nonGameFilesAndInvalidConsoleIdsAreUnsupported() throws {
+    let dir = tempDir(), rom = writeNES(dir)
+    let hasher = RomHasher()
+    for id in [-3, 0, Int.max] {
+        #expect(hasher.fingerprint(romPath: rom.path, consoleId: id) == .unsupportedFormat)
+    }
+    #expect(hasher.fingerprint(romPath: dir.path, consoleId: 7) == .unsupportedFormat)
+    let playlist = dir.appendingPathComponent("Loop.m3u")
+    try "Loop.m3u".write(to: playlist, atomically: true, encoding: .utf8)
+    #expect(hasher.allFingerprints(romPath: playlist.path).isEmpty)
+}

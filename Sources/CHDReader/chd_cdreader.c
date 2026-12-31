@@ -26,8 +26,9 @@ typedef struct {
 } track_t;
 
 typedef struct {
+  FILE* file;
   chd_file* chd;
-  uint32_t frame_bytes, frames_per_hunk;
+  uint32_t frame_bytes, frames_per_hunk, total_hunks;
   uint8_t* hunk;
   int64_t hunk_number;
   track_t track;
@@ -52,14 +53,17 @@ static int read_track(chd_file* chd, uint32_t index, track_t* t, int* gdrom) {
 
   /* tokens in the metadata can't be longer than the metadata itself, so the 256-byte buffers can't overflow */
   if (chd_get_metadata(chd, CDROM_TRACK_METADATA2_TAG, index, meta, sizeof(meta) - 1, &length, NULL, NULL) == CHDERR_NONE) {
+    if (length >= sizeof(meta)) return 0;
     meta[length] = 0;
     fields = sscanf(meta, CDROM_TRACK_METADATA2_FORMAT, &number, type, sub, &frames, &pregap, pgtype, pgsub, &postgap) == 8;
   } else if (chd_get_metadata(chd, GDROM_TRACK_METADATA_TAG, index, meta, sizeof(meta) - 1, &length, NULL, NULL) == CHDERR_NONE ||
              chd_get_metadata(chd, GDROM_OLD_METADATA_TAG, index, meta, sizeof(meta) - 1, &length, NULL, NULL) == CHDERR_NONE) {
+    if (length >= sizeof(meta)) return 0;
     meta[length] = 0;
     *gdrom = 1;
     fields = sscanf(meta, GDROM_TRACK_METADATA_FORMAT, &number, type, sub, &frames, &pad, &pregap, pgtype, pgsub, &postgap) == 9;
   } else if (chd_get_metadata(chd, CDROM_TRACK_METADATA_TAG, index, meta, sizeof(meta) - 1, &length, NULL, NULL) == CHDERR_NONE) {
+    if (length >= sizeof(meta)) return 0;
     meta[length] = 0;
     pgtype[0] = 0;
     fields = sscanf(meta, CDROM_TRACK_METADATA_FORMAT, &number, type, sub, &frames) == 4;
@@ -96,29 +100,37 @@ static void close_track(void* track_handle) {
   track_reader_t* h = (track_reader_t*)track_handle;
   if (!h) return;
   if (h->chd) chd_close(h->chd);
+  if (h->file) fclose(h->file);
   free(h->hunk);
   free(h);
 }
 
 static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterator_t* iterator) {
   (void)iterator;
+  /* Not chd_open: on Windows it takes the path in the ANSI code page. */
+  FILE* file = utf8_fopen(path);
   chd_file* chd = NULL;
-  if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) return NULL;
+  if (!file) return NULL;
+  if (chd_open_file(file, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) { fclose(file); return NULL; }
 
   track_reader_t* h = (track_reader_t*)calloc(1, sizeof(track_reader_t));
-  if (!h) { chd_close(chd); return NULL; }
+  if (!h) { chd_close(chd); fclose(file); return NULL; }
+  h->file = file;
   h->chd = chd;
   h->hunk_number = -1;
 
   const chd_header* header = chd_get_header(chd);
+  h->total_hunks = header->totalhunks;
   track_t tracks[MAX_TRACKS];
   int count = 0, gdrom = 0;
   memset(tracks, 0, sizeof(tracks));
 
   if (chd_get_metadata(chd, DVD_METADATA_TAG, 0, NULL, 0, NULL, NULL, NULL) == CHDERR_NONE) {
+    uint64_t sectors = header->logicalbytes / DVD_FRAME_BYTES;
+    if (sectors > UINT32_MAX) { close_track(h); return NULL; }
     h->frame_bytes = DVD_FRAME_BYTES;
     tracks[0].is_data = 1;
-    tracks[0].frames = (uint32_t)(header->logicalbytes / DVD_FRAME_BYTES);
+    tracks[0].frames = (uint32_t)sectors;
     count = 1;
   } else {
     h->frame_bytes = CD_FRAME_BYTES;
@@ -160,6 +172,7 @@ static size_t read_sector(void* track_handle, uint32_t sector, void* buffer, siz
 
     int64_t frame = (int64_t)h->track.chd_frame + index;
     int64_t hunk = frame / h->frames_per_hunk;
+    if (hunk < 0 || (uint64_t)hunk >= h->total_hunks) break;
     if (hunk != h->hunk_number) {
       if (chd_read(h->chd, (uint32_t)hunk, h->hunk) != CHDERR_NONE) { h->hunk_number = -1; break; }
       h->hunk_number = hunk;
@@ -189,6 +202,7 @@ struct chd_image {
   int64_t hunk_number;  /* the one in `hunk`, or -1 */
   uint64_t size;
   uint32_t hunk_bytes;
+  uint32_t total_hunks;
 };
 
 chd_image_t* chd_image_open(const char* path) {
@@ -207,6 +221,7 @@ chd_image_t* chd_image_open(const char* path) {
   image->hunk_number = -1;
   image->size = header->logicalbytes;
   image->hunk_bytes = header->hunkbytes;
+  image->total_hunks = header->totalhunks;
   image->hunk = (uint8_t*)malloc(header->hunkbytes);
   if (!image->hunk) { chd_image_close(image); return NULL; }
   return image;
@@ -216,12 +231,13 @@ size_t chd_image_read(chd_image_t* image, uint64_t offset, void* buffer, size_t 
   size_t total = 0;
   if (!image || !buffer) return 0;
   while (total < count && offset < image->size) {
-    int64_t hunk = (int64_t)(offset / image->hunk_bytes);
+    uint64_t hunk = offset / image->hunk_bytes;
     size_t skip = (size_t)(offset % image->hunk_bytes), part = image->hunk_bytes - skip;
-    if (hunk != image->hunk_number) {
+    if (hunk >= image->total_hunks) break;
+    if ((int64_t)hunk != image->hunk_number) {
       image->hunk_number = -1;
       if (chd_read(image->chd, (uint32_t)hunk, image->hunk) != CHDERR_NONE) break;
-      image->hunk_number = hunk;
+      image->hunk_number = (int64_t)hunk;
     }
     if (part > count - total) part = count - total;
     if (part > image->size - offset) part = (size_t)(image->size - offset);

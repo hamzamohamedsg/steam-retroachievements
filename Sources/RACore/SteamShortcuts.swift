@@ -25,9 +25,12 @@ public enum SteamShortcuts {
     }
 
     private static func hasIcon(_ icon: String) -> Bool {
-        let path = icon.trimmingCharacters(in: ["\""])
+        let path = icon.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: ["\""])
+        guard !path.isEmpty else { return false }
         // A bare name could be an icon of the system's: not ours to replace.
-        return !path.isEmpty && (!path.contains { $0 == "/" || $0 == "\\" } || FileManager.default.fileExists(atPath: path))
+        guard path.contains(where: { $0 == "/" || $0 == "\\" }) else { return true }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && !isDir.boolValue
     }
 
     /// appid → icon. The file is a type byte, a name and a value, over and over: 0 opens a group, 1 is text, 2 a 32-bit number, 8 closes a group.
@@ -42,6 +45,7 @@ public enum SteamShortcuts {
         while let type = rest.popFirst() {
             if type == 8 {
                 if depth == 2, let appid { out[appid] = icon }
+                guard depth > 0 else { return out }
                 depth -= 1
                 continue
             }
@@ -57,6 +61,12 @@ public enum SteamShortcuts {
                 guard rest.count >= 4 else { return out }
                 if depth == 2, name == "appid" { appid = rest.prefix(4).reversed().reduce(0) { $0 << 8 | UInt32($1) } }
                 rest = rest.dropFirst(4)
+            case 3, 4, 6:
+                guard rest.count >= 4 else { return out }
+                rest = rest.dropFirst(4)
+            case 7:
+                guard rest.count >= 8 else { return out }
+                rest = rest.dropFirst(8)
             default: return out
             }
         }

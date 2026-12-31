@@ -59,7 +59,7 @@ public struct SteamGridDB: Sendable {
         self.key = key; self.transport = transport; self.sleep = sleep
     }
 
-    private struct Reply<T: Decodable>: Decodable { var data: [T]? }
+    private struct Reply<T: Decodable>: Decodable { var success: Bool?; var data: [T] }
     struct Game: Decodable, Equatable { var id: Int; var name: String; var verified: Bool?; var release_date: Double? }
     private struct Art: Decodable {
         struct Author: Decodable { var name: String? }
@@ -118,7 +118,7 @@ public struct SteamGridDB: Sendable {
         var s = 2 * Double(a.intersection(b).count) / Double(a.count + b.count)
         let na = a.filter { $0.allSatisfy(\.isNumber) }, nb = b.filter { $0.allSatisfy(\.isNumber) }
         // "Grand Theft Auto" isn't IV either. A first game's 1 is often left out.
-        if na != nb, !nb.isEmpty ? !na.isEmpty : !na.subtracting(["1"]).isEmpty { s *= 0.5 }
+        if na != nb, !na.isEmpty && !nb.isEmpty || na.union(nb) != ["1"] { s *= 0.5 }
         return min(0.99, s + (verified ? 0.05 : 0))
     }
 
@@ -142,11 +142,12 @@ public struct SteamGridDB: Sendable {
     /// Every hit for what the user typed, best first.
     public func search(_ query: String) async throws -> [Match] {
         let term = Self.clean(query)
+        guard !term.isEmpty else { return [] }
         return Self.ranked(term, try await hits(term)).map { Self.match($0.game) }
     }
 
     private static func match(_ g: Game) -> Match {
-        Match(id: g.id, name: g.name, year: g.release_date.map { Calendar(identifier: .gregorian).dateComponents(in: .gmt, from: Date(timeIntervalSince1970: $0)).year! }, verified: g.verified == true)
+        Match(id: g.id, name: g.name, year: g.release_date.flatMap { Calendar(identifier: .gregorian).dateComponents(in: .gmt, from: Date(timeIntervalSince1970: $0)).year }, verified: g.verified == true)
     }
 
     private func bestGame(title: String, years: ClosedRange<Int>? = nil) async throws -> Match? {
@@ -157,11 +158,11 @@ public struct SteamGridDB: Sendable {
     }
 
     /// The game for a title (or the one picked by hand) and its first image of each kind, fetched together, without downloading any.
-    func match(title: String, gameId: Int? = nil, years: ClosedRange<Int>? = nil) async throws -> ArtworkMatch {
+    func match(title: String, gameId: Int? = nil, years: ClosedRange<Int>? = nil, includeIcon: Bool = true) async throws -> ArtworkMatch {
         let game = gameId == nil ? try await bestGame(title: title, years: years) : nil
         guard let id = gameId ?? game?.id else { return ArtworkMatch(game: nil, images: [:]) }
         let images = try await withThrowingTaskGroup(of: (String, Option?).self) { group in
-            for kind in Self.kinds { group.addTask { (kind.name, try await options(gameId: id, kind: kind.name).first) } }
+            for kind in Self.kinds where includeIcon || kind.name != "icon" { group.addTask { (kind.name, try await options(gameId: id, kind: kind.name).first) } }
             return try await group.reduce(into: [String: Option]()) { all, found in all[found.0] = found.1 }
         }
         return ArtworkMatch(game: game, images: images)
@@ -179,29 +180,29 @@ public struct SteamGridDB: Sendable {
     /// The first image URL for each of the 4 library slots (grid, wide, hero, logo), without downloading images.
     public func artURLs(title: String) async throws -> ArtworkURLs {
         guard !key.isEmpty else { return ArtworkURLs() }
-        let found = try await match(title: title).images.mapValues(\.url)
+        let found = try await match(title: title, includeIcon: false).images.mapValues(\.url)
         return ArtworkURLs(grid: found["grid"], wide: found["wide"], hero: found["hero"], logo: found["logo"])
     }
 
     /// `kinds`: only these; nil for all.
     func art(gameId: Int, kinds: Set<String>? = nil) async throws -> (images: [ArtworkImage], icon: Data?) {
         // All kinds at once: one after another took 10 round trips per game.
-        let found = try await withThrowingTaskGroup(of: (Int, URL, Data)?.self) { group in
+        let found = try await withThrowingTaskGroup(of: (Int, String, Data)?.self) { group in
             for (i, kind) in Self.kinds.enumerated() where kinds?.contains(kind.name) != false {
                 group.addTask {
                     let found: [Art] = try await list("/\(kind.path)/game/\(gameId)?\(kind.query)")
                     for url in found.lazy.compactMap({ Self.imageURL($0.url) }).prefix(Self.triesPerKind) {
-                        if let bytes = await download(url) { return (i, url, bytes) }
+                        if let (ext, bytes) = await download(url, icon: kind.name == "icon") { return (i, ext, bytes) }
                     }
                     return nil
                 }
             }
-            return try await group.reduce(into: [Int: (URL, Data)]()) { all, hit in if let hit { all[hit.0] = (hit.1, hit.2) } }
+            return try await group.reduce(into: [Int: (String, Data)]()) { all, hit in if let hit { all[hit.0] = (hit.1, hit.2) } }
         }
         var images: [ArtworkImage] = [], icon: Data?
         for (i, kind) in Self.kinds.enumerated() {
-            guard let (url, bytes) = found[i] else { continue }
-            if let assetType = kind.assetType { images.append(Self.image(assetType, url, bytes)) } else { icon = bytes }
+            guard let (ext, bytes) = found[i] else { continue }
+            if let assetType = kind.assetType { images.append(Self.image(assetType, ext, bytes)) } else { icon = bytes }
         }
         return (images, icon)
     }
@@ -220,12 +221,12 @@ public struct SteamGridDB: Sendable {
     /// Downloads one image the user picked. Only SteamGridDB's own images: the page can't make the app fetch anything else.
     public func fetch(kind: String, url: String) async throws -> (image: ArtworkImage?, icon: Data?) {
         guard let k = Self.kinds.first(where: { $0.name == kind }), let url = Self.imageURL(url) else { throw RAError.decoding }
-        guard let bytes = await download(url) else { throw RAError.network }
-        return (k.assetType.map { Self.image($0, url, bytes) }, k.assetType == nil ? bytes : nil)
+        guard let (ext, bytes) = await download(url, icon: kind == "icon") else { throw RAError.network }
+        return (k.assetType.map { Self.image($0, ext, bytes) }, k.assetType == nil ? bytes : nil)
     }
 
-    private static func image(_ assetType: Int, _ url: URL, _ bytes: Data) -> ArtworkImage {
-        ArtworkImage(assetType: assetType, ext: url.pathExtension.lowercased().replacingOccurrences(of: "jpeg", with: "jpg"), data: bytes.base64EncodedString())
+    private static func image(_ assetType: Int, _ ext: String, _ bytes: Data) -> ArtworkImage {
+        ArtworkImage(assetType: assetType, ext: ext, data: bytes.base64EncodedString())
     }
 
     /// Retries a rate limit or server error twice, waiting what Retry-After says (at most 10 s).
@@ -238,21 +239,24 @@ public struct SteamGridDB: Sendable {
             // URLError descriptions aren't let out, as in RAClient.
             do { r = try await transport.response(url, headers: ["Authorization": "Bearer \(key)"]) } catch { throw RAError.network }
             if (r.status == 429 || r.status >= 500) && attempt < 2 {
-                await sleep(min(r.retryAfter ?? Double(1 + 2 * attempt), 10))
+                let delay = r.retryAfter.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? Double(1 + 2 * attempt)
+                await sleep(min(delay, 10))
+                try Task.checkCancellation()
                 attempt += 1
                 continue
             }
             if r.status == 404 { return [] }
             guard (200..<300).contains(r.status) else { throw RAError.http(r.status) }
             // Not an answer this app understands: a failure to show, not "no images".
-            guard let reply = try? JSONDecoder().decode(Reply<T>.self, from: r.data) else { throw RAError.decoding }
-            return reply.data ?? []
+            guard let reply = try? JSONDecoder().decode(Reply<T>.self, from: r.data), reply.success != false else { throw RAError.decoding }
+            return reply.data
         }
     }
 
-    private func download(_ url: URL) async -> Data? {
-        guard let (data, status) = try? await transport.get(url), status == 200, data.count <= Self.maxImageBytes else { return nil }
-        return data
+    private func download(_ url: URL, icon: Bool) async -> (String, Data)? {
+        guard let (data, status) = try? await transport.get(url), status == 200, data.count <= Self.maxImageBytes,
+              let ext = Self.imageType(data), !icon || ext == "png" else { return nil }
+        return (ext, data)
     }
 
     /// "png" or "jpg" by what's in the file, whatever its name says; nil for anything else.
@@ -262,7 +266,8 @@ public struct SteamGridDB: Sendable {
     }
 
     static func secureURL(_ s: String) -> URL? {
-        guard let url = URL(string: s), url.scheme == "https", let host = url.host, host == "steamgriddb.com" || host.hasSuffix(".steamgriddb.com") else { return nil }
+        guard let url = URL(string: s), url.scheme == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host?.lowercased(), host == "steamgriddb.com" || host.hasSuffix(".steamgriddb.com") else { return nil }
         return url
     }
 

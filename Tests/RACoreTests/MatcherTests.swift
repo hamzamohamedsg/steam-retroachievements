@@ -165,3 +165,38 @@ let bonusEntry = RAGameListEntry(id: 900, title: "Super Mario Bros. [Subset - Bo
     #expect(try await matched("A Bug's Life", "Bug's Life, A"))
     #expect(try await matched("An American Tail: Fievel Goes West", "American Tail, An: Fievel Goes West"))
 }
+
+// Each console can have its own fingerprint for one disc. The stored match needs the winning one.
+@Test func matchesWithEachConsolesOwnFingerprint() async throws {
+    let game = RAGameListEntry(id: 42, title: "Rally", consoleId: 19, consoleName: "Wii", imageIcon: "", numAchievements: 5, hashes: ["wii"])
+    let fp = FakeHasher(result: .unsupportedFormat, all: [.init(consoleId: 16, hash: "gc"), .init(consoleId: 19, hash: "wii")])
+    let store = MatchStore(file: tempDir().appendingPathComponent("m.json"))
+    let m = Matcher(ra: FakeRA(lists: [19: [game]]), hasher: fp, store: store)
+    let shortcut = ShortcutInfo(appid: 5, name: "Game", exe: "/apps/dolphin-emu", launchOptions: "-b -e /games/disc.iso")
+    #expect(try await m.resolve(shortcut) == .matched(gameId: 42, consoleId: 19, verification: .verified))
+    #expect(store.record(romPath: "/games/disc.iso")?.hash == "wii")
+}
+
+@Test func replacingARomRematchesAutomaticLinksOnly() async throws {
+    let path = "/r/nes/Super Mario Bros. (World).nes"
+    let other = RAGameListEntry(id: 314, title: "New Game", consoleId: 7, consoleName: "NES", imageIcon: "", numAchievements: 5, hashes: ["new"])
+    for manual in [false, true] {
+        let store = MatchStore(file: tempDir().appendingPathComponent("m.json"))
+        try store.save(romPath: path, MatchRecord(gameId: 1446, consoleId: 7, manual: manual, hash: "abc", size: 123, modified: 10))
+        let m = matcher(.hash("new"), lists: [7: [smbEntry, other]], store: store)
+        let expected = Resolution.matched(gameId: manual ? 1446 : 314, consoleId: 7, verification: manual ? .unrecognizedHash : .verified)
+        #expect(try await m.resolve(smb(path)) == expected)
+        #expect(store.record(romPath: path)?.gameId == (manual ? 1446 : 314))
+    }
+}
+
+@Test func subsetOfAHackStaysWithTheHack() async throws {
+    var hack = smbEntry, extra = bonusEntry
+    hack.id = 222
+    hack.title = "~Hack~ " + hack.title
+    extra.id = 223
+    extra.title = "~Hack~ " + extra.title
+    let m = matcher(.hash("unknown"), lists: [7: [smbEntry, hack, bonusEntry, extra]])
+    #expect(try await m.subsets(gameId: 1446, consoleId: 7) == [bonusEntry])
+    #expect(try await m.subsets(gameId: 222, consoleId: 7) == [extra])
+}
