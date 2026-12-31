@@ -220,7 +220,8 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     try write(dat(), folder, "TROPUSR.DAT")
     let p = provider.panel(provider.snapshot())
     #expect(p.summary?.percent == 50 && p.achievements.first?.grade == "Platinum")
-    #expect(p.achievements.last?.title == "Hidden trophy")
+    // The page masks it and reveals it on request, as Steam does.
+    #expect(p.achievements.last?.title == "Secret" && p.achievements.last?.hidden == true && p.achievements.first?.hidden == nil)
     #expect(p.achievements.last?.group == "Extra & More")
     #expect(p.achievements.last?.localID == "rpcs3:NPWR01234_00:0")
     #expect(p.achievements.first?.points == nil && p.achievements.first?.id == nil)
@@ -236,6 +237,7 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     let change = await monitor.poll(provider, appid: 2, start: false)
     #expect(change.unlocks == ["rpcs3:NPWR01234_00:0"])
     #expect(change.panel?.summary?.percent == 100 && change.panel?.achievements.first?.title == "Secret")
+    #expect(change.panel?.achievements.first?.hidden == nil)
     let repeatPoll = await monitor.poll(provider, appid: 2, start: false)
     #expect(repeatPoll.panel == nil && repeatPoll.unlocks.isEmpty)
     let restart = await monitor.poll(provider, appid: 2, start: true)

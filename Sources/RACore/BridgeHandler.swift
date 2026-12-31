@@ -83,6 +83,8 @@ public final class BridgeHandler: BridgeHandling {
     let monitor = RPCS3Monitor()
     let recompMonitor = LocalMonitor<RecompAchievements>()
     let ps3Titles = PS3Titles()
+    let recompPictures = RecompPictureSearches()
+    let recompLinks = RecompLinks()
 
     public init(services: @escaping @Sendable () async -> Services?, actions: BridgeActions, push: @escaping @Sendable (String) async -> Void,
                 installed: @escaping @Sendable () -> Installed = { .detect() }, hasher: any Fingerprinting = RomHasher(), folderFile: URL? = nil,
@@ -95,7 +97,7 @@ public final class BridgeHandler: BridgeHandling {
     }
 
     struct ShortcutParams: Decodable { var shortcut: ShortcutInfo }
-    /// `artwork`: false leaves out a PS3 game's pictures, which are megabytes.
+    /// `artwork`: false leaves out a PS3 game's pictures, which are megabytes. A recomp's are small and always come along.
     struct PanelParams: Decodable { var shortcut: ShortcutInfo; var artwork: Bool? }
     struct SearchParams: Decodable { var consoleId: Int; var query: String }
     struct ChooseParams: Decodable { var shortcut: ShortcutInfo; var gameId: Int; var consoleId: Int }
@@ -256,8 +258,9 @@ public final class BridgeHandler: BridgeHandling {
                 return try encode(await monitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: since))
             }
             let known = p.start ? nil : await recompMonitor.provider(p.shortcut.appid)
-            guard p.start || known != nil, let provider = recompProvider(p.shortcut, known: known) else { return try encode(LocalMonitor<RecompAchievements>.Update(restart: true)) }
+            guard p.start || known != nil, var provider = recompProvider(p.shortcut, known: known) else { return try encode(LocalMonitor<RecompAchievements>.Update(restart: true)) }
             await provider.settled()
+            if p.start { provider = await withPictures(provider, provider.snapshot(), p.shortcut) }
             return try encode(await recompMonitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: since))
         case "ps3Icon":
             return try encode(ps3Icon(d.decode(PathParams.self, from: params).path))
@@ -266,6 +269,8 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(ps3TrophyIcons(resolvedInstalled(shortcuts: shortcuts).installed.emulators[.rpcs3]?.exe))
         case "ps3About":
             return try encode(await ps3About(d.decode(PS3AboutParams.self, from: params)))
+        case "recompAbout":
+            return try encode(await recompAbout(d.decode(RecompAboutParams.self, from: params)))
         case "ps3Picture":
             return try encode(ps3Picture(d.decode(PS3PictureParams.self, from: params)))
         case "localStop":
@@ -394,7 +399,7 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(await diagnostics(steamBuild: try d.decode(DiagnosticsParams.self, from: params).steamBuild))
         case "openURL":
             let p = try d.decode(URLParams.self, from: params)
-            guard BridgeRouter.isAllowedExternalURL(p.url), let url = URL(string: p.url) else { throw BridgeError.urlNotAllowed }
+            guard BridgeRouter.isAllowedExternalURL(p.url) || recompLinks.contains(p.url), let url = URL(string: p.url) else { throw BridgeError.urlNotAllowed }
             await actions.openURL(url)
             return Data("null".utf8)
         default:
@@ -709,7 +714,8 @@ public final class BridgeHandler: BridgeHandling {
         }
         if let provider = recompProvider(shortcut) {
             await provider.settled()
-            return provider.panel(provider.snapshot(), artwork: artwork)
+            let snapshot = provider.snapshot()
+            return await withPictures(provider, snapshot, shortcut).panel(snapshot)
         }
         guard let s = await services() else { return PanelBuilder.signedOut() }
         if let gameId = shortcut.gameId, let consoleId = shortcut.consoleId {

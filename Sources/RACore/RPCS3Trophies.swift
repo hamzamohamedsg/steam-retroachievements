@@ -97,22 +97,23 @@ struct RPCS3Trophies: LocalSource {
                 let unlocked = state?.earned == true, date = state?.date
                 let hidden = entry.hidden && !unlocked
                 let file = String(format: "TROP%03d.PNG", entry.id)
-                let image = artwork && !hidden ? PS3File.png(PS3File.read(dir.appendingPathComponent(file))) ?? PS3File.png(archive?[file]) : nil
+                let image = artwork ? PS3File.png(PS3File.read(dir.appendingPathComponent(file))) ?? PS3File.png(archive?[file]) : nil
                 let group = entry.group.flatMap { gid in
                     gid.isEmpty ? nil : metadata.groups[gid] ?? "Group " + gid
                 }
                 rows.append(.init(localID: identifier,
-                                  title: hidden ? "Hidden trophy" : entry.name,
-                                  description: hidden ? "Earn this trophy to reveal its details." : entry.detail,
+                                  title: entry.name,
+                                  description: entry.detail,
                                   grade: entry.grade, group: group ?? (game.sets.count > 1 ? id : nil),
                                   badgeURL: image ?? "", unlocked: unlocked, hardcore: false,
                                   rarityText: percents[entry.id].map(RPCS3Rarity.text),
-                                  unlockedDay: date.map(day), rarity: percents[entry.id].map(Double.init), unlockedAt: date.map { Int($0.timeIntervalSince1970) }, missable: false))
+                                  unlockedDay: date.map(day), rarity: percents[entry.id].map(Double.init), unlockedAt: date.map { Int($0.timeIntervalSince1970) }, missable: false, hidden: hidden ? true : nil))
             }
         }
         guard !rows.isEmpty else { return p }
         p.achievements = rows.sorted {
             if $0.unlocked != $1.unlocked { return $0.unlocked }
+            if $0.hidden != $1.hidden { return $1.hidden == true }  // last, as on Steam
             return ($0.unlockedAt ?? 0) > ($1.unlockedAt ?? 0)
         }
         let earned = rows.filter(\.unlocked)

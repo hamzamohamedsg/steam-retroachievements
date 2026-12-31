@@ -93,6 +93,9 @@ actor LocalMonitor<Source: LocalSource> {
     /// What this shortcut was found to be when it started.
     func provider(_ appid: UInt32) -> Source? { running[appid] }
 
+    /// The same game with more known about it. Not for one that isn't running.
+    func replace(_ provider: Source, _ appid: UInt32) { if running[appid] != nil { running[appid] = provider } }
+
     func reset(_ appid: UInt32? = nil) {
         if let appid {
             sessions[appid] = nil

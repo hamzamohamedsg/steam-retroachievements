@@ -246,14 +246,20 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     ]], data, "achievements/store.json")
     let prov = RecompAchievements(dataDirectory: data, gameID: "g", title: "Game")
     let beaten = prov.panel(prov.snapshot())
-    #expect(beaten.summary?.text == "You've unlocked 2/4 (50%)")
-    #expect(beaten.summary?.pointsText == "30 / 85 points")
+    #expect(beaten.summary?.text == "You've unlocked 2/3 (66%)")
+    #expect(beaten.summary?.pointsText == "30 / 35 points")
     #expect(beaten.summary?.hardcoreText == "1 Ranked")
     #expect(beaten.summary?.awardText == "Beaten")
-    // Order: unlocked newest first (100 then 0), then locked in list order (3, 4).
-    #expect(beaten.achievements.map(\.localID) == ["recomp:g:1", "recomp:g:2", "recomp:g:3", "recomp:g:4"])
+    // Order: unlocked newest first (100 then 0), then locked in list order.
+    #expect(beaten.achievements.map(\.localID) == ["recomp:g:1", "recomp:g:2", "recomp:g:3"])
+    // Bonus achievements are a subset, as RetroAchievements has them: RecompLauncher counts them apart too.
+    let bonus = try #require(beaten.subsets.first)
+    #expect(beaten.subsets.count == 1 && bonus.state == "matched" && bonus.provider == "recomp" && bonus.subsets.isEmpty)
+    #expect(bonus.game?.title == "Game [Subset - Bonus]" && bonus.game?.localID == "recomp:g:bonus" && bonus.game?.raURL == beaten.game?.raURL)
+    #expect(bonus.achievements.map(\.localID) == ["recomp:g:4"])
+    #expect(bonus.summary?.text == "You've unlocked 0/1 (0%)" && bonus.summary?.pointsText == "0 / 50 points" && bonus.summary?.awardText == nil)
     #expect(beaten.achievements[1].unlockedAt == nil && beaten.achievements[1].unlockedDay == nil)
-    #expect(beaten.achievements[2].missable && !beaten.achievements[3].missable)
+    #expect(beaten.achievements[2].missable && !bonus.achievements[0].missable)
 
     // All non-bonus unlocked (bonus still locked) -> Mastered.
     try writeJSON(["unlocks": [
@@ -263,6 +269,11 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     ]], data, "achievements/store.json")
     let mastered = prov.panel(prov.snapshot())
     #expect(mastered.summary?.awardText == "Mastered" && mastered.summary?.hardcoreText == "2 Ranked")
+
+    // A list with nothing but bonus achievements is simply the game's list.
+    try writeJSON(["source": "custom", "achievements": [["id": 1, "title": "Only", "points": 5, "bonus": true]]], data, "achievements/lists/only.json")
+    let only = RecompAchievements(dataDirectory: data, gameID: "only", title: "Only")
+    #expect(only.panel(only.snapshot()).achievements.count == 1 && only.panel(only.snapshot()).subsets.isEmpty)
 
     // Messages: missing data folder, no list without/with status.json, corrupt store.json.
     let missing = RecompAchievements(dataDirectory: data.appendingPathComponent("nope"), gameID: "g", title: "G")
@@ -320,14 +331,28 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     for method in ["getPanel", "refreshPanel"] {
         let raw = try await bridge.handle(method: method, params: JSONEncoder().encode(["shortcut": recompGame]))
         let panel = try JSONDecoder().decode(PanelPayload.self, from: raw)
-        #expect(panel.state == "matched" && panel.provider == "recomp" && panel.summary?.text == "You've unlocked 4/5 (80%)")
+        #expect(panel.state == "matched" && panel.provider == "recomp" && panel.summary?.text == "You've unlocked 3/4 (75%)")
     }
 
-    // localProgress covers both providers and counts bonus achievements for recomp.
+    try writeJSON(["installed": ["demo": ["id": "demo", "name": "Demo Recomp", "path": home.path, "repo": "someone/demo", "version": "1.2", "installed_at": started,
+                                          "played_secs": 200, "last_played": started]]], data, "library.json")
+    let aboutParams = try JSONSerialization.data(withJSONObject: ["shortcut": JSONSerialization.jsonObject(with: JSONEncoder().encode(recompGame)), "fetch": false])
+    let about = try JSONDecoder().decode(RecompAbout.self, from: await bridge.handle(method: "recompAbout", params: aboutParams))
+    #expect(about.version == "1.2" && about.history.map(\.kind) == ["installed"] && about.repoURL == "https://github.com/someone/demo" && about.stale)
+    // The page may open the project's own pages, and no others on GitHub.
+    for url in [about.repoURL, about.releasesURL, about.issuesURL, about.guideURL] {
+        _ = try await bridge.handle(method: "openURL", params: JSONEncoder().encode(["url": url]))
+    }
+    for url in ["https://github.com/someone/else", "https://github.com/someone/demo/archive/main.zip"] {
+        await #expect(throws: (any Error).self) { _ = try await bridge.handle(method: "openURL", params: JSONEncoder().encode(["url": url])) }
+    }
+
+    // localProgress covers both providers, with recomp's bonus achievements left out as in RecompLauncher.
     let progData = try await bridge.handle(method: "localProgress", params: JSONEncoder().encode(["shortcuts": [recompGame, ps3Game, smb()]]))
     let progress = try #require(JSONSerialization.jsonObject(with: progData) as? [[String: Any]])
     try #require(progress.count == 2)
-    #expect(progress[0]["appid"] as? Int == 10 && progress[0]["unlocked"] as? Int == 4 && progress[0]["total"] as? Int == 5 && progress[0]["provider"] as? String == "recomp")
+    #expect(progress[0]["appid"] as? Int == 10 && progress[0]["unlocked"] as? Int == 3 && progress[0]["total"] as? Int == 4 && progress[0]["provider"] as? String == "recomp")
+    #expect(progress[0]["minutes"] as? Int == 3 && progress[0]["lastPlayed"] as? Int == started)
     #expect(progress[1]["appid"] as? Int == 11 && progress[1]["unlocked"] as? Int == 0 && progress[1]["total"] as? Int == 0 && progress[1]["provider"] as? String == "rpcs3")
 
     // playtimes ignores recomp shortcuts (and never contacts RA).

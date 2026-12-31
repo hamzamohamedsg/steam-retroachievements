@@ -429,6 +429,17 @@ enum RecompLauncher {
         }
     }
 
+    /// Where the user keeps their own copies of games, as set in RecompLauncher.
+    static func romFolders(in dataDirectory: URL) -> [URL] {
+        struct Settings: Decodable {
+            struct Folders: Decodable { var rom_dirs: [String]? }
+            var settings: Folders?
+        }
+        guard let data = PS3File.read(dataDirectory.appendingPathComponent("library.json"), limit: 16 << 20),
+              let dirs = (try? JSONDecoder().decode(Settings.self, from: data))?.settings?.rom_dirs else { return [] }
+        return dirs.filter(EmulatorFinder.isAbsolutePath).map { URL(fileURLWithPath: $0) }
+    }
+
     private static func lastComponent(_ token: String) -> String {
         token.split { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? token
     }
@@ -480,6 +491,8 @@ struct RecompAchievements: LocalSource {
     let dataDirectory: URL
     let gameID: String
     let title: String
+    /// Its achievements' real pictures by number, as far as they were found.
+    var pictures = [Int: Data]()
 
     struct Entry: Equatable, Sendable, Decodable {
         var id: Int
@@ -813,43 +826,62 @@ struct RecompAchievements: LocalSource {
             return p
         }
         let day = PanelBuilder.dayText(.current, .current)
-        var unlockedRows = [PanelPayload.Row](), lockedRows = [PanelPayload.Row]()
-        var unlockedIDs = Set<Int>()
-        for entry in list.achievements {
-            let k = key(resolved, entry.id)
-            let info = snapshot.unlocks[entry.id]
-            let unlocked = info != nil
-            if unlocked { unlockedIDs.insert(entry.id) }
-            let date = info?.at.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-            let row = PanelPayload.Row(localID: k, title: entry.title, description: entry.description,
-                                       points: RecompLauncher.points(points: entry.points, gamerscore: entry.gamerscore),
-                                       badgeURL: "", unlocked: unlocked, hardcore: info?.ranked == true,
-                                       unlockedDay: date.map(day), unlockedAt: info?.at,
-                                       missable: !unlocked && entry.type == "missable",
-                                       icon: RecompLauncher.validIcon(entry.icon),
-                                       progress: unlocked ? nil : snapshot.progress[entry.id])
-            if unlocked { unlockedRows.append(row) } else { lockedRows.append(row) }
+        // RecompLauncher lists and counts bonus achievements apart: they're a subset here, like RetroAchievements' own.
+        let bonus = list.achievements.contains { !$0.bonus } ? list.achievements.filter(\.bonus) : []
+        let main = bonus.isEmpty ? list.achievements : list.achievements.filter { !$0.bonus }
+        func fill(_ p: inout PanelPayload, _ entries: [Entry], award: String?) {
+            var unlockedRows = [PanelPayload.Row](), lockedRows = [PanelPayload.Row]()
+            for entry in entries {
+                let info = snapshot.unlocks[entry.id]
+                let unlocked = info != nil
+                let date = info?.at.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                let row = PanelPayload.Row(localID: key(resolved, entry.id), title: entry.title, description: entry.description,
+                                           points: RecompLauncher.points(points: entry.points, gamerscore: entry.gamerscore),
+                                           badgeURL: pictures[entry.id].map(RecompPictures.dataURL) ?? "", unlocked: unlocked, hardcore: info?.ranked == true,
+                                           unlockedDay: date.map(day), unlockedAt: info?.at,
+                                           missable: !unlocked && entry.type == "missable",
+                                           icon: RecompLauncher.validIcon(entry.icon),
+                                           progress: unlocked ? nil : snapshot.progress[entry.id])
+                if unlocked { unlockedRows.append(row) } else { lockedRows.append(row) }
+            }
+            unlockedRows.sort { ($0.unlockedAt ?? 0) > ($1.unlockedAt ?? 0) }
+            let rows = unlockedRows + lockedRows
+            let total = rows.count, earned = unlockedRows.count, pct = earned * 100 / total
+            let rankedCount = unlockedRows.filter(\.hardcore).count
+            p.achievements = rows
+            p.summary = .init(text: "You've unlocked \(pct == 100 ? "all achievements! " : "")\(earned)/\(total) (\(pct)%)",
+                              pointsText: "\(unlockedRows.reduce(0) { $0 + ($1.points ?? 0) }) / \(rows.reduce(0) { $0 + ($1.points ?? 0) }) points",
+                              hardcoreText: rankedCount > 0 ? "\(rankedCount) Ranked" : nil,
+                              awardText: award, percent: pct)
+            p.state = "matched"
+            p.message = nil
         }
-        unlockedRows.sort { ($0.unlockedAt ?? 0) > ($1.unlockedAt ?? 0) }
-        let rows = unlockedRows + lockedRows
-        let total = rows.count, earned = unlockedRows.count, pct = earned * 100 / total
-        let rankedCount = unlockedRows.filter(\.hardcore).count
         let award: String?
         if list.draft {
             award = nil
         } else {
+            let isUnlocked = { (e: Entry) in snapshot.unlocks[e.id] != nil }
             let nonBonus = list.achievements.filter { !$0.bonus }
             let wins = list.achievements.filter { $0.type == "win" }
             let progressions = list.achievements.filter { $0.type == "progression" }
-            if !nonBonus.isEmpty, nonBonus.allSatisfy({ unlockedIDs.contains($0.id) }) {
+            if !nonBonus.isEmpty, nonBonus.allSatisfy(isUnlocked) {
                 award = "Mastered"
-            } else if !wins.isEmpty, wins.contains(where: { unlockedIDs.contains($0.id) }), progressions.allSatisfy({ unlockedIDs.contains($0.id) }) {
+            } else if wins.contains(where: isUnlocked), progressions.allSatisfy(isUnlocked) {
                 award = "Beaten"
             } else {
                 award = nil
             }
         }
-        p.achievements = rows
+        fill(&p, main, award: award)
+        if !bonus.isEmpty {
+            var subset = PanelPayload(state: "matched")
+            subset.provider = "recomp"
+            subset.game = p.game
+            subset.game?.localID = "recomp:\(resolved):bonus"
+            subset.game?.title = "\(title) [Subset - Bonus]"
+            fill(&subset, bonus, award: nil)
+            p.subsets = [subset]
+        }
         if !snapshot.boards.isEmpty {
             p.boards = snapshot.boards.map { item in
                 let date = item.best?.at.map { Date(timeIntervalSince1970: TimeInterval($0)) }
@@ -859,12 +891,6 @@ struct RecompAchievements: LocalSource {
                              ranked: item.best?.ranked, at: item.best?.at, day: date.map(day))
             }
         }
-        p.summary = .init(text: "You've unlocked \(pct == 100 ? "all achievements! " : "")\(earned)/\(total) (\(pct)%)",
-                          pointsText: "\(unlockedRows.reduce(0) { $0 + ($1.points ?? 0) }) / \(rows.reduce(0) { $0 + ($1.points ?? 0) }) points",
-                          hardcoreText: rankedCount > 0 ? "\(rankedCount) Ranked" : nil,
-                          awardText: award, percent: pct)
-        p.state = "matched"
-        p.message = nil
         return p
     }
 

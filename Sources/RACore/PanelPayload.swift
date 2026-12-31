@@ -73,6 +73,8 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var icon: String? = nil
         /// Progress toward a locked RecompLauncher achievement when target > 1.
         public var progress: Progress? = nil
+        /// A secret PS3 trophy that is still locked: the page masks its details, as Steam does a hidden achievement's.
+        public var hidden: Bool? = nil
     }
 
     init(state: String, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {

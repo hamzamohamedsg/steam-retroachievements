@@ -3,7 +3,7 @@ import Foundation
 extension BridgeHandler {
     struct RecompOptions: Encodable { var path: String }
     struct LocalPoll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
-    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: String }
+    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: String; var minutes, lastPlayed: Int? }
     struct RecompNameRow: Encodable, Equatable { var appid: UInt32; var gameName, recompName, cleanName: String }
 
     func isRecomp(_ shortcut: ShortcutInfo) -> Bool {
@@ -14,6 +14,34 @@ extension BridgeHandler {
         if let known { return known }
         guard let match = RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment) else { return nil }
         return RecompAchievements(dataDirectory: match.dataDirectory, gameID: match.id, title: shortcut.name)
+    }
+
+    /// With the pictures found earlier. When there are none, they're looked for meanwhile, and the page gets them once they're here.
+    func withPictures(_ provider: RecompAchievements, _ snapshot: RecompAchievements.Snapshot?, _ shortcut: ShortcutInfo) async -> RecompAchievements {
+        guard let cache, let snapshot, let list = snapshot.list, !list.achievements.isEmpty else { return provider }
+        var request = RecompPictures.Request(gameID: snapshot.resolved, titles: [shortcut.name], console: list.console ?? "",
+                                             entries: list.achievements.map { .init(id: $0.id, title: $0.title, description: $0.description, native: $0.native) }, folders: [])
+        var provider = provider
+        provider.pictures = RecompPictures.saved(request, cache: cache)
+        guard provider.pictures.isEmpty, await recompPictures.begin(request.gameID) else { return provider }
+        let found = provider
+        Task.detached(priority: .utility) { [self] in
+            var provider = found
+            if let game = RecompLauncher.loadLibrary(in: provider.dataDirectory).first(where: { $0.id == provider.gameID }) {
+                request.titles += await RecompNames.resolve(games: [game], cache: cache, transport: rpcs3).values + [game.name]
+                request.folders.append(URL(fileURLWithPath: game.path))
+            }
+            request.folders += RecompLauncher.romFolders(in: provider.dataDirectory)
+            provider.pictures = await RecompPictures.find(request, cache: cache, transport: rpcs3, ra: services()?.ra, rpcs3Trophies: ps3Trophies)
+            await recompPictures.end(request.gameID)
+            guard !provider.pictures.isEmpty else { return }
+            actions.log("info", "\(provider.pictures.count) of \(request.entries.count) achievement pictures found for \(request.gameID)")
+            // The shortcut can start another game by now.
+            if await recompMonitor.provider(shortcut.appid)?.gameID == provider.gameID { await recompMonitor.replace(provider, shortcut.appid) }
+            guard let json = try? Self.encoder.encode(provider.panel(provider.snapshot())) else { return }
+            await push("window.__sra.update({\"appid\":\(shortcut.appid),\"payload\":\(String(decoding: json, as: UTF8.self))})")
+        }
+        return provider
     }
 
     func recompOptions(shortcuts: [ShortcutLine]) -> RecompOptions? {
@@ -188,9 +216,28 @@ extension BridgeHandler {
                 await provider.settled()
                 let panel = provider.panel(provider.snapshot(), artwork: false)
                 guard panel.state != "error" else { continue }
-                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: "recomp"))
+                let played = await RecompProject.played(dataDirectory: provider.dataDirectory, gameID: provider.gameID)
+                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: "recomp",
+                                            minutes: played.minutes, lastPlayed: played.last))
             }
         }
         return counts
     }
+}
+
+/// The addresses of the projects' pages that were given to the page. Those are the ones it may open.
+final class RecompLinks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls = Set<String>()
+    func add(_ about: RecompAbout) {
+        lock.withLock { urls.formUnion([about.repoURL, about.releasesURL, about.issuesURL, about.guideURL].compactMap { $0 } + about.updates.map(\.url)) }
+    }
+    func contains(_ url: String) -> Bool { lock.withLock { urls.contains(url) } }
+}
+
+/// The games whose pictures are being looked for: opening a page twice asks once.
+actor RecompPictureSearches {
+    private var running = Set<String>()
+    func begin(_ gameID: String) -> Bool { running.insert(gameID).inserted }
+    func end(_ gameID: String) { running.remove(gameID) }
 }

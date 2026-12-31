@@ -18,7 +18,7 @@ import WinSDK
     /// A newer release on GitHub, if there is one.
     var update: (version: String, page: URL)?
     var updating = false
-    @ObservationIgnored private var signInAttempt: UUID?
+    @ObservationIgnored private var signInAttempt: Foundation.UUID?
 
     @ObservationIgnored let marker: DebugMarker
     @ObservationIgnored let steam: SteamConnection
@@ -139,7 +139,7 @@ import WinSDK
     func signIn(username: String, apiKey: String) async -> String? {
         let c = RACredentials(username: username.trimmingCharacters(in: .whitespacesAndNewlines), apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !c.username.isEmpty, !c.apiKey.isEmpty else { return "Enter your username and Web API key." }
-        let attempt = UUID()
+        let attempt = Foundation.UUID()
         signInAttempt = attempt
         do { try await RAClient(credentials: c).checkCredentials() } catch RAError.badCredentials {
             return "Couldn't sign in. Check your username and Web API key."

@@ -1,0 +1,306 @@
+# Xbox 360 games with a recomp project on GitHub: <title ID>|<title>[|<VGTimes address part>]
+58410975|3 on 3 NHL Arcade
+4E4D07D1|ACE COMBAT 6 Fires of Liberation
+5841083C|Aegis Wing
+4E4D07D8|AFRO SAMURAI
+45410916|Alice Madness Returns
+5345083F|ANARCHY REIGNS
+4E4D0853|Armored Core V|armored-core-5
+454107F8|Army of Two
+43430817|ASURAS WRATH
+464F07DA|BACKBREAKER
+4156085C|Band Hero
+58410954|Banjo-Kazooie
+58410955|Banjo-Tooie
+57520802|Batman Arkham City
+58410A30|BattleBlock Theater
+5841097E|Battlefield 1943
+45410950|Battlefield 3
+454107F9|Battlefield Bad Company
+454108A8|Battlefield Bad Company 2
+4E4D07DC|Beautiful Katamari
+504707D8|Bejeweled 3
+445007F1|Ben 10 Alien Force: Vilgax Attacks
+445007F7|BEN 10 ULTIMATE ALIEN
+4D538801|Big Bumpin
+545407D8|BioShock
+54540861|BioShock 2
+4D5707D4|Blitz The League
+4D5707E8|Blitz The League II
+4D5307DF|Blue Dragon
+5841086A|Boom Boom Rocket
+5454087C|Borderlands 2
+4541084B|Burnout 3 Takedown
+58410B5D|Burnout Crash
+45410806|Burnout Paradise
+454107DC|Burnout Revenge
+415607E1|Call of Duty 3
+415607E6|Call of Duty 4 Modern Warfare
+41560914|Call of Duty Advanced Warfare
+41560855|Call of Duty Black Ops
+415608C3|Call of Duty Black Ops II|call-of-duty-black-ops-2
+4156091D|Call of Duty Black Ops III|call-of-duty-black-ops-3
+415608FC|Call of Duty Ghosts
+41560817|Call of Duty Modern Warfare 2|call-of-duty-modern-warfare-2-2009
+415608CB|Call of Duty Modern Warfare 3|call-of-duty-modern-warfare-3-2011
+4156081C|Call of Duty World at War
+53450858|Captain America Super Soldier
+54510848|Cars Race-O-Rama|disneypixar-cars-race-o-rama-2009
+584108B7|Castle Crashers
+58410A7A|Castlevania Harmony of Despair
+58410847|Castlevania Symphony of the Night
+5553084C|Child of Eden
+54540818|College Hoops 2K8
+584109A1|Comix Zone
+534507EF|Condemned 2 - Bloodshot
+4D530AD4|Conker Live and Reloaded
+4D5307DC|Crackdown
+4D5308BC|Crackdown 2
+565507FA|Crash Mind Over Mutant
+565507E4|Crash Of The Titans|crash-of-the-titans-2007
+58410A34|Crazy Taxi
+4541098E|Crysis 3
+58410989|CRYSTAL DEFENDERS
+454108CF|Dantes Inferno
+4E4D083A|Dark Souls
+465307E4|DARK SOULS II|dark-souls-2
+58410B1D|DAYTONA USA|daytona-usa-2011
+424107DC|DBZ BURST LIMIT|dragon-ball-z-burst-limit
+4B4D07F2|Dead Island Riptide
+543807EE|Dead or Alive 1 Ultimate
+543807DF|Dead or Alive 2 Ultimate
+544307D1|DEAD OR ALIVE 4
+544307D2|Dead or Alive Xtreme 2
+434307EC|Dead Rising 2
+45410857|Dead Space
+454108DF|Dead Space 2
+4D5607D1|Deadly Premonition
+415608EC|Deadpool
+434D0819|DiRT 2|colin-mcrae-dirt-2
+425307E3|Dishonored
+454108C0|Dragon Age Origins
+4E4D0826|Dragon Ball Raging Blast 2
+58410B6D|Dungeon Defenders
+4E4D07E5|Dynasty Warriors: Gundam
+4541097B|EA SPORTS FIFA Street|fifa-street
+454108FC|EA SPORTS MMA
+454109EC|EA SPORTS NHL Legacy Edition
+584109E2|Earthworm Jim HD
+475807D7|El Chavo Kart
+555307E6|Enchanted Arms
+435A07D8|ESPGALUDA2
+4D5307F1|FABLE II|fable-2
+4D5308D6|Fable III|fable-3
+425307D5|Fallout 3
+415608C5|Family Guy Back To The Multiverse
+454107EF|FIFA 07
+4541085B|FIFA 09
+454108BC|FIFA 10
+4541083B|FIFA Street 3
+45410915|FIGHT NIGHT CHAMPION
+535107E4|FINAL FANTASY XIII
+53510806|FINAL FANTASY XIII-2
+4D5309C9|Forza Horizon
+4D530AA4|Forza Horizon 2
+4D5307EA|Forza Motorsport 2
+4D53084D|Forza Motorsport 3
+4D530910|Forza Motorsport 4
+4C4107D4|Fracture
+58410A91|From Dust
+534507D5|Full Auto
+4D5307D5|Gears of War
+4D53082D|Gears of War 2
+4D5308AB|Gears of War 3
+584108FF|Geometry Wars Retro Evolved 2
+494707F4|Ghostbusters|ghostbusters-the-video-game-2009
+545408A7|Grand Theft Auto V|gta-5
+454108E7|Green Day Rock Band
+575207E9|Green Lantern Rise of the Manhunters|green-lantern
+545407F2|GTA IV|grand-theft-auto-4
+41560840|Guitar Hero 5
+415607E7|Guitar Hero II
+415607F7|Guitar Hero III|guitar-hero-3-legends-of-rock
+41560830|Guitar Hero Metallica
+4156083D|Guitar Hero Van Halen
+4156081A|Guitar Hero World Tour
+4D5307E6|Halo 3
+4D530919|Halo 4
+4D53085B|Halo Reach
+58410AE9|Happy Wars
+58410A18|Hard Corps Uprising
+58410810|Heavy Weapon|heavy-weapon-deluxe
+584107D1|Hexic HD|hexic
+5841096A|Hydro Thunder Hurricane
+535107DB|Infinite Undiscovery
+57520829|Injustice Gods Among Us
+58410A95|Iron Brigade
+534507F2|Iron Man
+584109AA|Islands of Wakfu
+5841125E|Joy Ride Turbo
+41560870|Jurassic The Hunted
+534307E7|Just Cause 2
+534307E0|Kane and Lynch Dead Men
+415607F2|Kung Fu Panda|kung-fu-panda-2009
+45410830|Left 4 Dead
+565507F9|Legend of Spyro
+575207D7|LEGO Batman|lego-batman-the-videogame-2009
+57520845|LEGO BATMAN 3 BEYOND GOTHAM
+5752084B|LEGO Dimensions
+4C4107D7|LEGO Star Wars The Complete Saga
+5752081D|LEGO The Lord of the Rings|lego-lord-of-the-rings
+5351081B|LIGHTNING RETURNS FINAL FANTASY XIII
+5841085B|Lode Runner|lode-runner-2009
+565707D0|Lollipop Chainsaw
+4D5307FA|Lost Odyssey
+43430830|Lost Planet 3
+4541081D|Madden NFL 08
+4E4D080B|Magnacarta2|magnacarta-2
+4E4D0816|Majin and the Forsaken Kingdom
+415607DA|Marvel Ultimate Alliance
+43430806|MARVEL VS CAPCOM 3
+4D5307E8|Mass Effect
+454108CE|Mass Effect 2
+4541095D|Mass Effect 3
+5454086B|Max Payne 3
+4B4E080A|METAL GEAR RISING REVENGEANCE
+58410972|METAL SLUG XX
+545407F8|Midnight Club: Los Angeles
+4D530A81|Minecraft Xbox 360 Edition
+45410850|Mirrors Edge|mirrors-edge-2008
+58410B7C|MLB Bobblehead Battle
+58410B7B|MLB Bobblehead Pros
+4541086F|MONOPOLY
+575207FD|Mortal Kombat|mortal-kombat-2011
+5451087B|MX vs ATV Alive
+545107DE|MX vs ATV Untamed
+555307E5|Naruto Rise Of A Ninja
+4E4D0842|NARUTO SHIPPUDEN Ultimate Ninja STORM Generations
+55530825|Naruto The Broken Bond
+415608D2|NASCAR Inside Line|nascar-the-game-inside-line
+464F07D8|Naughty Bear
+4541094C|NBA JAM|nba-jam-2010
+454109B6|NCAA Football 14
+454107EC|Need for Speed Carbon
+45410822|Need For Speed ProStreet
+454109C6|Need for Speed Rivals
+454108B4|Need for Speed SHIFT
+4541094A|NEED FOR SPEED THE RUN
+4B4E081F|NeverDead
+58411235|NFL Blitz
+45410841|NFL Head Coach 09
+454107D9|NFS Most Wanted|need-for-speed-most-wanted-2005
+45410876|NFS Undercover|need-for-speed-undercover
+54540853|NHL 2K10
+54540809|NHL 2K8
+4D5307DB|Ninety-Nine Nights
+544307D5|NINJA GAIDEN II
+4D5607D2|NO MORE HEROES 英雄たちの楽園
+425307D1|Oblivion
+445007EA|Onechanbara
+58410968|OutRun Online Arcade
+58410877|PAC-MAN Championship Edition
+58411436|Peggle  2
+584109C2|Perfect Dark|perfect-dark-2000
+4D5307D3|Perfect Dark Zero
+584109FF|Plants vs Zombies
+4D538803|Pocketbike Racer
+4B4E084C|Pro Evolution Soccer 2013
+4A3007D1|Pro Evolution Soccer 2017
+4A3007D3|PRO EVOLUTION SOCCER 2018
+4D5307F9|Project Gotham Racing 4
+535107D4|PROJECT SYLPHEED|project-sylpheed-arc-of-deception
+4156084E|PROTOTYPE
+415608A7|PROTOTYPE 2
+415607FF|Quantum of Solace
+5841123F|Rayman 3 HD
+55530884|Rayman Origins
+584111E0|REAL STEEL
+5454082B|Red Dead Redemption
+43430841|Resident Evil
+43430822|RESIDENT EVIL CODE Veronica X|resident-evil-code-veronica
+43430840|Resident Evil: Revelations 2
+4E4D07D3|Ridge Racer 6
+4E4D083E|Ridge Racer Unbounded
+45410829|Rock Band
+45410869|Rock Band 2
+45410914|Rock Band 3
+4B4E07D1|Rumble Roses XX
+545107D1|Saints Row|saints-row-2006
+4B4F07D5|SAMURAI WARRIORS 2
+5553081E|Shaun White Snowboarding|shaun-white-snowboarding-2009
+45410934|SHIFT 2 UNLEASHED
+584111FB|Shoot Many Robots
+4B4E0823|Silent Hill  Downpour
+4B4E0845|Silent Hill  HD Collection
+4541087F|Skate 2
+454108E6|Skate 3
+415608DA|Skylanders Giants
+41560930|Skylanders Imaginators
+415608E9|Skylanders SWAP Force
+53510811|Sleeping Dogs
+54510826|SmackDown vs RAW 2009
+4D538802|Sneak King
+584109B5|Snoopy Flying Ace
+5345084D|SONIC FREE RIDERS
+53450848|Sonic Generations
+5841129E|Sonic the Fighters
+534507D6|SONIC THE HEDGEHOG|sonic-the-hedgehog-2009
+58410A07|SONIC THE HEDGEHOG 4 Episode I|sonic-the-hedgehog-4-episode-1
+53450812|SONIC UNLEASHED|sonic-unleashed-2008
+58411411|Soulcalibur II HD Online|soulcalibur-2
+4E4D07E0|Soulcalibur IV|soulcalibur-4
+58410B80|South Park Tenormans Revenge
+415607E2|Spider-Man 3|spider-man-3-2007
+415608B2|Spider-Man Edge of Time
+41560815|Spider-Man Web of Shadows
+41560881|Spider-Man: Shattered Dimensions|spider-man-shattered-dimensions-2010
+4E4D07F0|SPLATTERHOUSE|splatterhouse-2010
+5841098F|Splosion Man
+584111E8|State of Decay
+4D5707D2|Stranglehold
+434307E1|STREET FIGHTER IV
+4343080F|STREET FIGHTER X TEKKEN
+545107F4|Stuntman Ignition
+58410A5A|Super Meat Boy
+584108A4|Super Street Fighter II Turbo HD Remix|super-street-fighter-2-turbo-hd-remix
+454107ED|Superman Returns
+4E4D07FC|TEKKEN 6
+4E4D0859|TEKKEN TAG TOURNAMENT 2
+465307D7|Tenchu Z
+494707D4|Test Drive Unlimited
+415608B5|The Amazing Spider-Man
+41560905|The Amazing Spider-Man 2
+454108B1|The Beatles Rock Band
+54540830|The BIGS 2
+565507D4|The Bourne Conspiracy
+545407EE|The Darkness
+425307F4|The Evil Within
+534507F1|The Incredible Hulk
+57520841|The LEGO Movie Videogame
+584108C2|The Maw
+45410809|The Simpsons Game
+565507DA|TimeShift
+4D5707DF|TNA iMPACT
+4D5307DE|Too Human
+54540859|Top Spin 4
+58410A7E|Torchlight
+58410AAD|Trials Evolution
+58411401|Trials Fusion
+5841095A|Trials HD
+584109D2|Turtles in Time Re-Shelled|teenage-mutant-ninja-turtles-turtles-in-time-re-shelled
+434107D3|Vampire Rain
+584113C5|Virtual-on
+4D5307F2|Viva Piñata|viva-piata
+575207DA|WANTED - Weapons of Fate
+555308B7|Watch Dogs
+54510890|WWE 12
+545108B4|WWE 13
+545408B2|WWE 2K14
+315A07D2|WWE 2K16
+545408BA|WWE 2K17
+54510866|WWE All Stars
+54510838|WWE Legends|wwe-legends-of-wrestlemania
+5451085D|WWE Smackdown vs Raw 2011
+58410B11|X-MEN|x-men-2010
+415608AA|X-Men Destiny
+415407D1|Zoids Assault

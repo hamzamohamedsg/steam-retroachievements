@@ -37,6 +37,8 @@ extension BridgeHandler {
         return .init()
     }
 
+    var ps3Trophies: URL? { ps3Root(RPCS3Settings.load(ps3File), detectedRPCS3()).map { RPCS3Library(directory: $0).trophies } }
+
     func ps3Options(_ exe: String?) -> PS3Options {
         let config = RPCS3Settings.load(ps3File)
         let root = ps3Root(config, exe)

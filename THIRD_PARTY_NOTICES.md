@@ -30,3 +30,7 @@ The glyphs on Recomp achievements' icons (`recompIcon` in `steam/inject.js`) are
 ## Gaming Profiles 2025
 
 The PS3 trophy percentages in `Sources/RACore/RPCS3RarityData.swift` are worked out by `scripts/ps3-rarity.py` from the PlayStation part of "Gaming Profiles 2025 (Steam, PlayStation, Xbox)" by Artyom Kruglov (https://www.kaggle.com/datasets/artyomkruglov/gaming-profiles-2025-steam-playstation-xbox), published as CC0 (public domain). Its author collected the players' trophies from Exophase. The app has only the percentages and a short code made from each trophy's name; nothing about any player.
+
+## Xbox 360 achievement pictures
+
+`Sources/RACore/XboxPicturesData.swift` says which number each achievement's picture has on Microsoft's public image server. `scripts/xbox-pictures.py` works that out by comparing those pictures with the ones VGTimes (https://vgtimes.com) shows beside the achievements' names. The app has only the numbers and a short code made from each name. It has no pictures: it downloads those of the user's own game from Microsoft, and they remain their owners' property.

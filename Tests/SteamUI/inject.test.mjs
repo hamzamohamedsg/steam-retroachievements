@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, firmwareIcons, sameLibRow, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, boardSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, cssText, ACTIVITY_PARTS, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, boardSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -94,6 +94,28 @@ test("a late full sync cannot undo a newer per-game refresh", async () => {
   assert.equal(c.playtimes.get(row.appid).minutes, 123);
 });
 
+test("a RecompLauncher game shows the launcher's play time, unless Steam counted more, and a full sync keeps it", async () => {
+  const c = client(), sc = { appid: 12, name: "Game", exe: "/recomplauncher", launchOptions: "--play game" };
+  const ov = { appid: 12, minutes_playtime_forever: 3, rt_last_time_played: 90 }, entry = { details: { nPlaytimeForever: 3, rtLastTimePlayed: 90 } };
+  c.apps.set(12, ov);
+  c.details.set(12, entry);
+  c.steamUI.details = async () => ({ strShortcutExe: sc.exe, strShortcutLaunchOptions: sc.launchOptions });
+  let minutes = 50;
+  c.w.__sra_send = (raw) => { const { id, method } = JSON.parse(raw); if (method !== "log") queueMicrotask(() => c.w.__sra.receive({ id, result: method === "localProgress" ? [{ appid: 12, provider: "recomp", unlocked: 1, total: 4, minutes, lastPlayed: 500 }] : [] })); };
+  await c.syncPlaytimes(sc);
+  await new Promise(setImmediate);
+  assert.deepEqual([ov.minutes_playtime_forever, ov.rt_last_time_played, entry.details.nPlaytimeForever, entry.details.rtLastTimePlayed], [50, 500, 50, 500]);
+  ov.app_type = 1073741824;
+  await c.syncPlaytimes();
+  assert.ok(c.playtimes.has(12));
+  c.signedInChanged();
+  assert.equal(ov.minutes_playtime_forever, 3);
+  minutes = 1;
+  await c.syncPlaytimes(sc);
+  await new Promise(setImmediate);
+  assert.equal(ov.minutes_playtime_forever, 3);
+});
+
 test("disposing the script settles pending work and leaves no timeouts", async () => {
   const { w, timers, call, steamUI } = client();
   w.SteamClient.Apps.RegisterForAppDetails = () => ({ unregister() {} });
@@ -165,11 +187,12 @@ test("sameLibRow detects field changes without serialization overhead", () => {
 test("PS3 games read like Steam's own only when that's switched on", async () => {
   const panel = () => ({ provider: "rpcs3", summary: { text: "1/8 trophies (12%)", percent: 12 }, notice: "1 of this game's 2 trophy sets can't be read, so its trophies aren't shown.", achievements: [
     { title: "All done", description: "Obtained all trophies.", grade: "Platinum", unlocked: true, badgeURL: "", rarityText: "About 4% of players have this trophy (estimate)" },
-    { title: "Hidden trophy", description: "Earn this trophy to reveal its details.", grade: "Bronze", unlocked: false, badgeURL: "" },
+    { title: "Betrayal", description: "He did it.", grade: "Bronze", unlocked: false, badgeURL: "", hidden: true },
     ...Array.from({ length: 6 }, () => ({ title: "Trophy Hunter", description: "", grade: "Gold", unlocked: false, badgeURL: "" }))] });
   const off = client(), as = await off.dressIcons(panel());
   assert.equal(as.summary.text, "1/8 trophies (12%)");
   assert.equal(as.achievements[1].title, "Hidden trophy");
+  assert.equal(as.achievements[1].description, "Details for this trophy will be revealed once you've unlocked it");
   assert.ok(off.hasTrophies(as) && off.trophyCSS().includes("#platinum"));
 
   const on = client(new Map([["sra-ps3-steam-style", "1"]])), p = await on.dressIcons(panel());
@@ -178,7 +201,7 @@ test("PS3 games read like Steam's own only when that's switched on", async () =>
   assert.equal(p.achievements[0].rarityText, "About 4% of players have this achievement (estimate)");
   assert.equal(p.achievements[0].description, "Obtained all trophies.");  // the game's own words stay
   assert.equal(p.achievements[1].title, "Hidden achievement");
-  assert.equal(p.achievements[1].description, "Earn this achievement to reveal its details.");
+  assert.equal(p.achievements[1].description, "Details for this achievement will be revealed once you've unlocked it");
   assert.equal(p.achievements[2].title, "Trophy Hunter");
   assert.equal(on.describe(p.achievements[0]), "Obtained all trophies.");  // and no points
   assert.ok(!on.hasTrophies(p) && on.trophyCSS() === "");
@@ -203,6 +226,7 @@ function makeDoc(opts = {}) {
         toggle: (k, force) => { const on = force ?? !classes.has(k); on ? classes.add(k) : classes.delete(k); return on; },
         contains: (k) => classes.has(k),
       },
+      get firstChild() { return children[0] ?? null; },
       get firstElementChild() { return children.find((c) => typeof c === "object" && c.tagName) ?? null; },
       get lastElementChild() { return [...children].reverse().find((c) => typeof c === "object" && c.tagName) ?? null; },
       get nextElementSibling() {
@@ -340,6 +364,65 @@ const recompPanel = (overrides = {}) => ({
     { id: "b3", title: "Unknown Mode", description: "Mystery run", kind: "score", lowerIsBetter: false, score: "55", at: 1756400000, day: "August 29" },
   ],
   ...overrides,
+});
+
+test("RecompLauncher's bonus achievements are a subset: apart from the game's count, with icons and pop-ups of their own", async () => {
+  const c = client(), { doc } = makeDoc();
+  const row = (id, unlocked) => ({ localID: `recomp:g:${id}`, title: `T${id}`, description: "", points: 5, unlocked, badgeURL: "", hardcore: false, missable: false, ...(unlocked && { unlockedAt: 1756600000, unlockedDay: "August 31" }) });
+  const panel = (bonusUnlocked) => {
+    const p = recompPanel({ achievements: [row(1, true), row(2, false)], boards: undefined });
+    p.subsets = [{ state: "matched", provider: "recomp", game: { ...p.game, localID: "recomp:g:bonus", title: "Ocarina Recomp [Subset - Bonus]", iconURL: "" }, summary: { text: "", percent: 0, pointsText: "" }, achievements: [row(3, bonusUnlocked)], subsets: [] }];
+    return p;
+  };
+  const p = await c.dressIcons(panel(false));
+  for (const r of [...p.achievements, ...p.subsets[0].achievements]) assert.ok(r.colour && r.lockedURL && r.badgeURL);
+  assert.ok(p.subsets[0].game.iconURL);
+  c.setCurrent({ appid: 99, bpm: false, payload: p, lb: null });
+  const text = textOf(c.achievementsSection(doc, p));
+  assert.match(text, /1\/2/);
+  assert.match(text, /Subsets/);
+  // Steam's page gets it as a set once something in it is unlocked, like RetroAchievements' subsets.
+  assert.equal(c.seedOf(99, p, "me")[0][1].groups.length, 1);
+  assert.deepEqual([...c.seedOf(99, await c.dressIcons(panel(true)), "me")[0][1].groups.map((g) => g.name)], ["", "Bonus subset"]);
+  // An unlock in it pops up too.
+  const update = panel(true), sent = [];
+  c.w.NotificationStore = { m_nNextTestNotificationID: 1, GetNotificationTargets: () => ({ 1: { strTest: "Achievement", proto: { fromObject: (o) => { sent.push(o.achievement_id); return { serializeBinary() {} }; } } } }), OnNotification() {} };
+  c.w.__sra_send = (raw) => { const { id, method } = JSON.parse(raw); if (method !== "log") queueMicrotask(() => c.w.__sra.receive({ id, result: { unlocks: ["recomp:g:3"], panel: update } })); };
+  c.setCurrent(null);
+  await c.pollLocal(99, { local: {}, since: 0 });
+  assert.deepEqual(sent, ["recomp:g:3"]);
+});
+
+test("a hidden PS3 trophy looks like Steam's hidden achievements, and only Steam's own page can reveal it", async () => {
+  const c = client(), { doc, makeNode } = makeDoc();
+  const row = (id, more) => ({ localID: `rpcs3:S:${id}`, title: `Trophy ${id}`, description: `Do ${id}`, grade: "Bronze", unlocked: false, badgeURL: "", hardcore: false, missable: false, ...more });
+  const p = await c.dressIcons({ state: "matched", provider: "rpcs3", game: { localID: "S", title: "Game", iconURL: "", raURL: "", details: [] }, summary: { text: "1/3 trophies (33%)", percent: 33, pointsText: "" },
+    achievements: [row(1, { unlocked: true, unlockedAt: 1756600000 }), row(2), row(3, { title: "Betrayal", description: "He did it", group: "Epilogue", hidden: true })] });
+  c.setCurrent({ appid: 99, bpm: false, payload: p, lb: null });
+
+  // Steam's page groups by this, and shows the name once it's asked to.
+  const set = c.seedOf(99, p, "me")[0][1].groups[0].achievements;
+  assert.deepEqual([...set.map((a) => a.hidden)], [false, false, true]);
+  assert.equal(set[2].name, "Betrayal");
+  assert.equal(set[2].description, "Epilogue · He did it");
+  assert.match(set[2].icon_achieved, /#bronze$/);
+  const rows = c.toRows(p);
+  assert.deepEqual([...rows.map((r) => r.bHidden)], [false, false, true]);
+
+  // Everywhere else: Steam's "?" tile and nothing about the trophy.
+  const target = makeNode("div");
+  c.showCard(doc, target, p.achievements[2]);
+  const card = doc.body.lastElementChild;
+  assert.ok(card.querySelector(".sra-hidden"));
+  const item = makeNode("div"), carousel = makeNode("div");
+  item.className = "sra-item"; carousel.className = "sra-carousel";
+  item.sraRow = p.achievements[2];
+  carousel.append(item);
+  c.detail(item);
+  for (const text of [textOf(card), textOf(item), rows[2].strName + rows[2].strDescription]) {
+    assert.match(text, /Hidden trophy.*Details for this trophy/);
+    assert.doesNotMatch(text, /Betrayal|He did it|Epilogue|undefined/);
+  }
 });
 
 test("progress renders in hover card, Big Picture detail, toRows, and seedOf while leaving rows without it unchanged", () => {
@@ -844,4 +927,398 @@ test("RecompLauncher game names follow sra-recomp-names, keep artTitle, honor ty
   await new Promise((r) => setTimeout(r, 40));
   assert.ok(setCalls.indexOf("scanGames") > setCalls.indexOf("recompNames"));
   assert.deepEqual(scannedNames.slice(0, 1).flat(), ["Typed Meanwhile", "Super Mario Odyssey", "Dual Pack PC Recomp", "Real Fourth"]);
+});
+
+const recompAboutSample = (overrides = {}) => ({
+  name: "Ship of Harkinian",
+  version: "1.7.0",
+  history: [
+    { kind: "updated", version: "1.7.0", at: 1756700000, day: "September 1" },
+    { kind: "installed", version: "1.6.0", at: 1756400000, day: "August 29" },
+  ],
+  minutes: 42,
+  lastPlayed: 1756700000,
+  repoURL: "https://github.com/HarbourMasters/Shipwright",
+  releasesURL: "https://github.com/HarbourMasters/Shipwright/releases",
+  issuesURL: "https://github.com/HarbourMasters/Shipwright/issues",
+  guideURL: "https://github.com/HarbourMasters/Shipwright#readme",
+  updates: [
+    { version: "1.7.0", title: "New rendering options", text: "Added widescreen fixes.", at: 1756700000, day: "September 1", url: "https://github.com/HarbourMasters/Shipwright/releases/tag/1.7.0" },
+    { version: "1.6.0", title: "Bug fix release", text: "Fixed audio stutter.", at: 1756500000, day: "August 30", url: "https://github.com/HarbourMasters/Shipwright/releases/tag/1.6.0" },
+  ],
+  pictures: [
+    { url: "https://example.com/pic1.png", caption: "Hyrule Field" },
+    { url: "https://example.com/pic2.png", caption: "" },
+    { url: "https://example.com/pic3.png", caption: "Temple" },
+  ],
+  stale: false,
+  ...overrides,
+});
+
+test("ensureRecomp reads cache, fetches when stale, and handles null, failure, and switching games", async () => {
+  const c = client();
+  const { doc } = makeDoc();
+  const calls = [], pending = [];
+  let renders = 0;
+  c.steamUI.doc = () => doc;
+  c.steamUI.panelHost = () => { renders++; return null; };
+  c.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log" || method === "ps3TrophyIcons") return;
+    calls.push({ method, params });
+    pending.push({ method, params, reply: (result) => c.w.__sra.receive({ id, result }), fail: (error) => c.w.__sra.receive({ id, error }) });
+  };
+  const p = recompPanel();
+  const page = { appid: 99, bpm: false, shortcut: { name: "Ocarina" }, payload: p, lb: null };
+  c.setCurrent(page);
+
+  // fetch:false stale -> redraws once, then fetch:true -> redraws with fresh data
+  c.ensureRecomp();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls.map((x) => [x.method, x.params.fetch]), [["recompAbout", false]]);
+  pending[0].reply(recompAboutSample({ version: "1.6.0", stale: true }));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(page.recomp.about.version, "1.6.0");
+  assert.equal(renders, 1);
+  assert.deepEqual(calls.map((x) => [x.method, x.params.fetch]), [["recompAbout", false], ["recompAbout", true]]);
+  pending[1].reply(recompAboutSample({ version: "1.7.0", stale: false }));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(page.recomp.about.version, "1.7.0");
+  assert.equal(renders, 2);
+
+  // null answer does not throw or redraw needlessly
+  const pageNull = { appid: 100, bpm: false, shortcut: { name: "Null" }, payload: p, lb: null };
+  renders = 0;
+  c.setCurrent(pageNull);
+  c.ensureRecomp();
+  await new Promise((r) => setImmediate(r));
+  pending.at(-1).reply(null);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pageNull.recomp.about, null);
+  assert.equal(renders, 0);
+
+  // rejected call does not throw or clear existing data
+  const pageErr = { appid: 101, bpm: false, shortcut: { name: "Err" }, payload: p, lb: null };
+  c.setCurrent(pageErr);
+  c.ensureRecomp();
+  await new Promise((r) => setImmediate(r));
+  pending.at(-1).fail("network down");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pageErr.recomp.about, undefined);
+  assert.equal(renders, 0);
+
+  // late answer after switching to another game is ignored completely
+  const pageA = { appid: 102, bpm: false, shortcut: { name: "A" }, payload: p, lb: null };
+  const pageB = { appid: 103, bpm: false, shortcut: { name: "B" }, payload: p, lb: null };
+  const beforeCalls = calls.length;
+  c.setCurrent(pageA);
+  c.ensureRecomp();
+  await new Promise((r) => setImmediate(r));
+  const staleReply = pending.at(-1).reply;
+  c.setCurrent(pageB);
+  staleReply(recompAboutSample({ version: "9.9.9", stale: true }));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pageA.recomp.about, undefined);
+  assert.equal(pageB.recomp, undefined);
+  assert.equal(renders, 0);
+  assert.equal(calls.length, beforeCalls + 1);
+});
+
+test("recomp gameLinks and pressable hints distinguish GitHub from RecompLauncher on desktop and Big Picture", () => {
+  const c = client(), { doc } = makeDoc(), p = recompPanel();
+  const opened = [];
+  c.w.__sra_send = (raw) => { const { id, method, params } = JSON.parse(raw); if (method === "openURL") opened.push(params.url); if (method !== "log") queueMicrotask(() => c.w.__sra.receive({ id, result: [] })); };
+
+  // Desktop with all links
+  c.setCurrent({ appid: 99, bpm: false, payload: p, recomp: { about: recompAboutSample() } });
+  assert.deepEqual([...c.gameLinks(p).map((x) => [...x])], [
+    ["Game Page", "https://recomplauncher.com/game/rec-1"],
+    ["Updates", "https://github.com/HarbourMasters/Shipwright/releases"],
+    ["GitHub", "https://github.com/HarbourMasters/Shipwright"],
+    ["Report a Problem", "https://github.com/HarbourMasters/Shipwright/issues"],
+  ]);
+  const raBtn = c.pressable(doc, "", () => {}, "https://recomplauncher.com/game/rec-1", "Game Page");
+  const ghBtn = c.pressable(doc, "", () => {}, "https://github.com/HarbourMasters/Shipwright", "GitHub");
+  assert.equal(raBtn.sraActions[1], "View on RecompLauncher");
+  assert.equal(ghBtn.sraActions[1], "View on GitHub");
+
+  // Missing repo/releases/issues leaves only existing links
+  c.setCurrent({ appid: 99, bpm: false, payload: p, recomp: { about: recompAboutSample({ repoURL: "", releasesURL: null, issuesURL: undefined }) } });
+  assert.deepEqual([...c.gameLinks(p).map((x) => [...x])], [["Game Page", "https://recomplauncher.com/game/rec-1"]]);
+
+  // Big Picture opens links via SteamClient.URL.ExecuteSteamURL
+  const steamURLs = [];
+  c.w.SteamClient.URL = { ExecuteSteamURL: (u) => steamURLs.push(u) };
+  c.setCurrent({ appid: 99, bpm: true, payload: p, recomp: { about: recompAboutSample() } });
+  const under = doc.createElement("div");
+  doc.body.append(under);
+  c.steamUI.classes = () => ({ Container: "Container", InPage: "InPage" });
+  const [realBar] = c.linkBar(doc, p, under);
+  assert.equal(realBar.children.length, 4);
+  assert.equal(realBar.children[0].sraActions[1], "View on RecompLauncher");
+  assert.equal(realBar.children[2].sraActions[1], "View on GitHub");
+  realBar.children[2].click();
+  assert.deepEqual(steamURLs, ["steam://openurl/https://github.com/HarbourMasters/Shipwright"]);
+});
+
+test("recomp activity shows update cards with removable hero picture and bodyless history events", () => {
+  const c = client(), { doc } = makeDoc(), p = recompPanel({ boards: undefined, achievements: [] });
+  const opened = [];
+  c.w.__sra_send = (raw) => { const { id, method, params } = JSON.parse(raw); if (method === "openURL") opened.push(params.url); if (method !== "log") queueMicrotask(() => c.w.__sra.receive({ id, result: [] })); };
+  const gamePart = c.ACTIVITY_PARTS.find(([id]) => id === "game");
+  assert.match(gamePart[2], /For RecompLauncher games, the project's updates\./);
+
+  // Desktop: newest update is sra-major with picture, second is normal, history has no body
+  c.activity.game = true; c.activity.mine = true;
+  c.setCurrent({ appid: 99, bpm: false, payload: p, recomp: { about: recompAboutSample() } });
+  const feed = c.activitySection(doc, p);
+  const news = feed.querySelectorAll(".sra-news");
+  assert.equal(news.length, 2);
+  assert.ok(news[0].classList.contains("sra-major"));
+  assert.equal(textOf(news[0].querySelector(".sra-news-kind")), "Update 1.7.0");
+  assert.equal(news[0].querySelector(".sra-news-pic").firstElementChild.getAttribute("src"), "https://example.com/pic1.png");
+  assert.equal(news[0].sraActions[1], "View on GitHub");
+  assert.ok(!news[1].classList.contains("sra-major"));
+  assert.equal(textOf(news[1].querySelector(".sra-news-kind")), "Update 1.6.0");
+  news[0].click();
+  assert.equal(opened.at(-1), "https://github.com/HarbourMasters/Shipwright/releases/tag/1.7.0");
+
+  // Broken picture removes blur, picture wrapper, and sra-major class (no hole)
+  news[0].querySelector(".sra-news-pic").firstElementChild.dispatch("error");
+  assert.ok(!news[0].classList.contains("sra-major"));
+  assert.equal(news[0].querySelector(".sra-news-pic"), null);
+  assert.equal(news[0].querySelector(".sra-news-blur"), null);
+
+  // History events render without EventBody
+  const text = textOf(feed);
+  assert.match(text, /updated to version 1\.7\.0/);
+  assert.match(text, /installed this game/);
+  c.steamUI.classes = () => ({ Event: "Event", EventBody: "EventBody", EventHeadline: "EventHeadline" });
+  c.setCurrent({ appid: 99, bpm: true, payload: p, recomp: { about: recompAboutSample() } });
+  const bpmFeed = c.activitySection(doc, p);
+  const events = bpmFeed.querySelectorAll(".Event");
+  assert.equal(events.length, 2);
+  for (const ev of events) assert.equal(ev.querySelector(".EventBody"), null);
+  const navNodes = [];
+  const fakeTree = { CreateNode: () => { const node = { Tree: fakeTree, SetProperties(pr) { this.m_Properties = pr; } }; navNodes.push(node); return node; }, RegisterNavigationItem: () => () => {} };
+  const fakeRoot = { Tree: fakeTree, m_element: { contains: () => true }, m_rgChildren: [] };
+  c.w.FocusNavController = { m_rgAllContexts: [{ m_rootWindow: doc.defaultView, m_rgGamepadNavigationTrees: [{ m_Root: fakeRoot }] }] };
+  c.registerNav(doc, bpmFeed, [], {});
+  assert.equal(events.every((ev) => ev.querySelectorAll(".sra-item").length === 0), true);
+
+  // Without pictures, newest update is a normal card; missing url is not a clickable link
+  c.setCurrent({ appid: 99, bpm: false, payload: p, recomp: { about: recompAboutSample({ pictures: [], updates: [{ version: "1.7.0", title: "No pic", text: "t", at: 1756700000, day: "September 1" }] }) } });
+  const noPicCard = c.activitySection(doc, p).querySelector(".sra-news");
+  assert.ok(!noPicCard.classList.contains("sra-major"));
+  assert.equal(noPicCard.getAttribute("role"), null);
+  assert.equal(noPicCard.getAttribute("tabindex"), null);
+
+  // Switches hide updates and history independently
+  c.activity.game = false; c.activity.mine = false;
+  c.setCurrent({ appid: 99, bpm: false, payload: p, recomp: { about: recompAboutSample() } });
+  const emptyFeed = c.activitySection(doc, p);
+  assert.equal(emptyFeed.querySelectorAll(".sra-news").length, 0);
+  assert.doesNotMatch(textOf(emptyFeed), /installed this game|updated to version/);
+});
+
+test("Big Picture bpmCommunity for recomp filters identical walls, alternates pictures and tiles, guards image sizes, and falls back to Steam hero artwork", () => {
+  const c = client(), { doc } = makeDoc();
+  const sameRows = Array.from({ length: 10 }, (_, i) => ({ localID: `recomp:${i}`, title: `T${i}`, description: "", points: 5, unlocked: false, colour: "same.png", badgeURL: "same.png", lockedURL: "same.png" }));
+  const variedRows = Array.from({ length: 10 }, (_, i) => ({ localID: `recomp:${i}`, title: `T${i}`, description: "", points: 5, unlocked: false, colour: `c${i % 5}.png`, badgeURL: `c${i % 5}.png`, lockedURL: `c${i % 5}.png` }));
+
+  // Wall hidden when < 5 distinct colours; shown when >= 5
+  const pSame = recompPanel({ achievements: sameRows });
+  c.setCurrent({ appid: 99, bpm: true, payload: pSame, recomp: { about: recompAboutSample() } });
+  const sec = c.bpmCommunity(doc, pSame);
+  assert.equal(sec.querySelector(".sra-wall"), null);
+  const tiles = sec.querySelectorAll(".sra-tile");
+  // Picture first, then alternate: pic1, Latest Update, pic2, Guide, pic3, Feedback, then the updates before it
+  assert.deepEqual(tiles.map((t) => textOf(t.querySelector(".sra-tile-kind")) || textOf(t.querySelector(".sra-tile-pic").lastElementChild)),
+    ["Hyrule Field", "Latest Update", "From the project's page", "Guide", "Temple", "Feedback", "Earlier Update"]);
+  assert.equal(tiles[0].sraActions[1], "View on GitHub");
+  assert.match(textOf(tiles[3]), /Ship of Harkinian on GitHub.*How to set it up, what works, and what's still missing\./);
+  assert.match(textOf(tiles[5]), /Report a problem.*See what others ran into, or tell the makers what went wrong\./);
+
+  // Dimension and error guards on project pictures (keeps 1200x400 = 3:1, removes <400w, >3:1, and errors)
+  const pic1Img = tiles[0].querySelector(".sra-tile-pic").querySelectorAll("img")[1];
+  Object.defineProperties(pic1Img, { naturalWidth: { value: 1200 }, naturalHeight: { value: 400 } });
+  pic1Img.dispatch("load");
+  assert.ok(tiles[0].parentElement);
+  const pic2Img = tiles[2].querySelector(".sra-tile-pic").querySelectorAll("img")[1];
+  Object.defineProperties(pic2Img, { naturalWidth: { value: 399 }, naturalHeight: { value: 300 } });
+  pic2Img.dispatch("load");
+  assert.equal(tiles[2].parentElement, null);
+  const pic3Img = tiles[4].querySelector(".sra-tile-pic").querySelectorAll("img")[1];
+  Object.defineProperties(pic3Img, { naturalWidth: { value: 1201 }, naturalHeight: { value: 400 } });
+  pic3Img.dispatch("load");
+  assert.equal(tiles[4].parentElement, null);
+  pic1Img.dispatch("error");
+  assert.equal(tiles[0].parentElement, null);
+
+  // With >= 5 distinct colours, wall appears right after first picture
+  const pVaried = recompPanel({ achievements: variedRows });
+  c.setCurrent({ appid: 99, bpm: true, payload: pVaried, recomp: { about: recompAboutSample() } });
+  const vTiles = c.bpmCommunity(doc, pVaried).querySelectorAll(".sra-tile");
+  assert.ok(vTiles[1].querySelector(".sra-wall"));
+
+  // Fewer than 2 pictures -> Steam hero artwork card (and NOT dropped for >3:1 Steam hero aspect ratio)
+  c.apps.set(99, { appid: 99 });
+  c.w.appStore.GetCustomImageURLs = (_, type) => type === 1 ? ["steam-hero.jpg"] : type === 0 ? ["steam-grid.jpg"] : [];
+  c.w.appStore.GetIconURLForApp = () => "icon.png";
+  c.setCurrent({ appid: 99, bpm: true, payload: pSame, recomp: { about: recompAboutSample({ pictures: [{ url: "https://example.com/only.png", caption: "Only" }] }) } });
+  const heroTiles = c.bpmCommunity(doc, pSame).querySelectorAll(".sra-tile");
+  assert.deepEqual(heroTiles.map((t) => textOf(t.querySelector(".sra-tile-kind")) || textOf(t.querySelector(".sra-tile-pic").lastElementChild)),
+    ["Only", "Latest Update", "Artwork", "Guide", "Feedback", "Earlier Update"]);
+  const heroImg = heroTiles[2].querySelector(".sra-tile-pic").querySelectorAll("img")[1];
+  assert.equal(heroImg.getAttribute("src"), "steam-hero.jpg");
+  Object.defineProperties(heroImg, { naturalWidth: { value: 1920 }, naturalHeight: { value: 620 } });
+  heroImg.dispatch("load");
+  assert.ok(heroTiles[2].parentElement);
+
+  // No repo and no pictures and no Steam artwork -> still picture card when one exists, or empty message when nothing
+  c.w.appStore.GetCustomImageURLs = () => [];
+  c.setCurrent({ appid: 99, bpm: true, payload: pSame, recomp: { about: { history: [], updates: [], pictures: [{ url: "https://example.com/p.png", caption: "" }], stale: false } } });
+  const noRepoCard = c.bpmCommunity(doc, pSame).querySelector(".sra-tile");
+  assert.equal(noRepoCard.getAttribute("role"), "img");
+  assert.equal(noRepoCard.sraActions[1], null);
+
+  c.setCurrent({ appid: 99, bpm: true, payload: pSame, recomp: { about: null } });
+  assert.match(textOf(c.bpmCommunity(doc, pSame)), /Nothing to show for this game yet\./);
+});
+
+test("gameInfo and bpmInfo show Version and Port after existing rows for recomp games when known", () => {
+  const c = client(), { doc } = makeDoc(), p = recompPanel({ game: { ...recompPanel().game, details: [{ label: "Console", value: "N64" }] } });
+  c.w.CSS = { escape: (s) => s };
+  c.steamUI.classes = () => new Proxy({}, { get: (_, k) => String(k) });
+  c.apps.set(99, { appid: 99, display_name: "Ocarina" });
+  c.w.appStore.GetCustomVerticalCapsuleURLs = () => [];
+  c.w.appStore.GetIconURLForApp = () => "icon.png";
+
+  // Desktop (i) panel
+  const play = doc.createElement("div"); play.className = "Container InPage";
+  const bar = doc.createElement("div"); bar.className = "AppButtonsContainer";
+  bar.insertBefore = (n) => bar.children.push(n);
+  doc.body.append(play, bar);
+  c.setCurrent({ appid: 99, bpm: false, payload: p, recomp: { about: recompAboutSample() } });
+  const [panel] = c.gameInfo(doc, p);
+  const desktopRows = panel.querySelectorAll(".AssociationList").filter((n) => n.children.length === 2).map((n) => [textOf(n.children[0]), textOf(n.children[1])]);
+  assert.deepEqual(desktopRows, [["Console:", "N64"], ["Points:", "10/40"], ["Version:", "1.7.0"], ["Port:", "Ship of Harkinian"]]);
+
+  // Big Picture GAME INFO
+  const host = doc.createElement("div"), box = doc.createElement("div"); box.className = "InnerContainer"; host.append(box);
+  c.setCurrent({ appid: 99, bpm: true, payload: p, recomp: { about: recompAboutSample() } });
+  const bpmNodes = c.bpmInfo(host, p);
+  const bpmRows = bpmNodes[1].querySelectorAll(".AssociationList").map((n) => [textOf(n.children[0]), textOf(n.children[1])]);
+  assert.deepEqual(bpmRows, [["Console:", "N64"], ["Points:", "10/40"], ["Version:", "1.7.0"], ["Port:", "Ship of Harkinian"]]);
+
+  // Missing version/name omits both rows
+  const host2 = doc.createElement("div"), box2 = doc.createElement("div"); box2.className = "InnerContainer"; host2.append(box2);
+  c.setCurrent({ appid: 99, bpm: true, payload: p, recomp: { about: { history: [], updates: [], pictures: [], stale: false } } });
+  const bareRows = c.bpmInfo(host2, p)[1].querySelectorAll(".AssociationList").map((n) => textOf(n.children[0]));
+  assert.deepEqual(bareRows, ["Console:", "Points:"]);
+});
+
+test("dressIcons draws real recomp pictures at 128px with grey locked copies, picks first subset picture, and falls back to star on failure", async () => {
+  const c = client();
+  const draws = [];
+  c.w.Image = class {
+    set src(v) {
+      this._src = v;
+      queueMicrotask(() => v.includes("bad") ? this.onerror?.() : this.onload?.());
+    }
+    get src() { return this._src; }
+  };
+  c.w.document = {
+    createElement: (tag) => {
+      assert.equal(tag, "canvas");
+      const ops = [];
+      const canvas = {
+        width: 0, height: 0,
+        getContext: () => ({
+          imageSmoothingQuality: "", globalAlpha: 1, filter: "none",
+          drawImage(img) { ops.push({ src: img.src, alpha: this.globalAlpha, filter: this.filter, w: canvas.width, h: canvas.height }); },
+          clearRect() {},
+        }),
+        toDataURL() {
+          const last = ops.at(-1);
+          draws.push(last);
+          return `data:image/webp;base64,${last.filter === "grayscale(1)" ? "LOCK" : "COL"}:${last.src.slice(0, 18)}`;
+        },
+      };
+      return canvas;
+    },
+  };
+  const real1 = "data:image/png;base64,AAA", real2 = "data:image/jpeg;base64,BBB", bad = "data:image/png;base64,bad";
+  const make = () => ({
+    state: "matched", provider: "recomp",
+    game: { id: "g", title: "Game", raURL: "", iconURL: "", details: [] },
+    summary: { text: "", percent: 0, pointsText: "" },
+    achievements: [
+      { localID: "recomp:1", title: "Real Unlocked", description: "", points: 5, unlocked: true, badgeURL: real1 },
+      { localID: "recomp:2", title: "Real Locked", description: "", points: 5, unlocked: false, badgeURL: real2 },
+      { localID: "recomp:3", title: "Bad", description: "", points: 5, unlocked: false, badgeURL: bad },
+      { localID: "recomp:4", title: "Empty", description: "", points: 5, unlocked: false, badgeURL: "" },
+    ],
+    subsets: [
+      { state: "matched", provider: "recomp", game: { id: "s1", title: "G [Subset - One]", iconURL: "" }, achievements: [
+        { localID: "recomp:s1", title: "No pic", description: "", points: 5, unlocked: false, badgeURL: "" },
+        { localID: "recomp:s2", title: "Has pic", description: "", points: 5, unlocked: false, badgeURL: real2 },
+      ], subsets: [] },
+      { state: "matched", provider: "recomp", game: { id: "s2", title: "G [Subset - Two]", iconURL: "" }, achievements: [
+        { localID: "recomp:s3", title: "Bad pic", description: "", points: 5, unlocked: false, badgeURL: bad },
+      ], subsets: [] },
+    ],
+  });
+  const raw = make(), dressed = await c.dressIcons(make());
+  // A page showing stars redraws when the pictures arrive later, and not again for the same ones.
+  const strip = (p) => { for (const sp of [p, ...p.subsets]) for (const r of sp.achievements) r.badgeURL = ""; return p; };
+  const stars = await c.dressIcons(strip(make()));
+  assert.equal(c.same(stars, dressed), false);
+  assert.equal(c.same(dressed, await c.dressIcons(make())), true);
+  // Some of them first, the rest later.
+  const part = make();
+  part.achievements[1].badgeURL = "";
+  assert.equal(c.same(await c.dressIcons(part), dressed), false);
+  // An answer for the game the shortcut had before isn't shown.
+  c.apps.set(5, { appid: 5 });
+  const page = { appid: 5, payload: { ...stars, game: { ...stars.game, localID: "recomp:new" } } };
+  c.pages.set(5, page);
+  c.steamUI.achievementStore = () => ({});
+  await c.w.__sra.update({ appid: 5, payload: { ...make(), game: { ...stars.game, localID: "recomp:old" } } });
+  assert.equal(page.payload.game.localID, "recomp:new");
+  await c.w.__sra.update({ appid: 5, payload: { ...make(), game: { ...stars.game, localID: "recomp:new" } } });
+  assert.equal(page.payload.pictured, dressed.pictured);
+  assert.match(dressed.achievements[0].colour, /COL:data:image\/png/);
+  assert.equal(dressed.achievements[0].badgeURL, dressed.achievements[0].colour);
+  assert.match(dressed.achievements[0].lockedURL, /LOCK:data:image\/png/);
+  assert.match(dressed.achievements[1].colour, /COL:data:image\/jpeg/);
+  assert.match(dressed.achievements[1].lockedURL, /LOCK:data:image\/jpeg/);
+  assert.equal(dressed.achievements[1].badgeURL, dressed.achievements[1].lockedURL);
+  // Broken and empty fall back to the SVG star
+  assert.match(dressed.achievements[2].colour, /COL:data:image\/svg/);
+  assert.match(dressed.achievements[3].colour, /COL:data:image\/svg/);
+  // Subset 1 gets its first real picture (colour), subset 2 gets the star
+  assert.match(dressed.subsets[0].game.iconURL, /COL:data:image\/jpeg/);
+  assert.match(dressed.subsets[1].game.iconURL, /COL:data:image\/svg/);
+  // Nothing but the pictures, and that there are some, was added
+  assert.equal(c.same(dressed, { ...raw, pictured: 3 }), true);
+  assert.ok(draws.every((d) => d.w === 128 && d.h === 128));
+  assert.ok(draws.some((d) => d.alpha === 0.4 && d.filter === "grayscale(1)"));
+});
+
+test("PS3 and RetroAchievements links, hints, community, and info stay unchanged", () => {
+  const c = client(), { doc } = makeDoc();
+  const ps3 = { state: "matched", provider: "rpcs3", game: { localID: "S", title: "Demon's Souls", raURL: "", iconURL: "ps3.png", details: [{ label: "Serial", value: "BLUS" }] }, summary: { text: "1/2 trophies (50%)", percent: 50, pointsText: "" }, achievements: [{ localID: "rpcs3:S:1", title: "T1", description: "", grade: "Bronze", unlocked: true, badgeURL: "t.png", colour: "t.png" }] };
+  c.setCurrent({ appid: 7, bpm: true, payload: ps3, ps3: { about: { url: "https://rpcs3.net/c", forumURL: "https://forums.rpcs3.net/1", wikiURL: "https://wiki.rpcs3.net/1", status: "Playable", at: 1756700000, day: "September 1" }, pictures: ["art.jpg"] } });
+  assert.deepEqual([...c.gameLinks(ps3).map((x) => [...x])], [["Compatibility", "https://rpcs3.net/c"], ["Forum", "https://forums.rpcs3.net/1"], ["Wiki", "https://wiki.rpcs3.net/1"]]);
+  assert.equal(c.pressable(doc, "", () => {}, "https://github.com/any/repo", "x").sraActions[1], "View on RPCS3's Site");
+  const ps3Comm = textOf(c.bpmCommunity(doc, ps3));
+  assert.match(ps3Comm, /RPCS3 Compatibility.*Artwork.*RPCS3 forum topic.*RPCS3 wiki page/);
+
+  const ra = { state: "matched", game: { id: 42, title: "Chrono", consoleName: "SNES", raURL: "https://retroachievements.org/game/42", iconURL: "ra.png", details: [{ label: "Developer", value: "Square" }], forumTopicId: 77 }, summary: { text: "1/2 (50%)", percent: 50, pointsText: "5/10" }, achievements: [{ id: 1, title: "A1", description: "", points: 5, unlocked: true, badgeURL: "a.png", rarity: 5 }] };
+  c.setCurrent({ appid: 8, bpm: true, payload: ra, community: { data: { comments: [], masters: [], news: [] } } });
+  assert.equal(c.gameLinks(ra)[0][0], "Game Page");
+  assert.equal(c.gameLinks(ra)[1][0], "Discussions");
+  assert.equal(c.pressable(doc, "", () => {}, "https://github.com/any/repo", "x").sraActions[1], "View on RetroAchievements");
+  assert.match(textOf(c.bpmCommunity(doc, ra)), /Comments on Chrono.*Rarest: 5\.0% of players have it.*Top Players/);
 });
