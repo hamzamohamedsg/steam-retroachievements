@@ -249,10 +249,10 @@ private extension Data {
 enum SafeXML {
     private static let lock = NSLock()
 
-    /// Converts UTF-16 XML (LE/BE, with or without BOM) to UTF-8 and rewrites any UTF-16
-    /// declaration to UTF-8, because swift-corelibs-foundation's XMLParser (libxml2 on Linux
-    /// and Windows) crashes in _NSXMLParserStartElementNs on raw UTF-16 input.
-    static func normalizeToUTF8(_ bytes: Data) -> Data {
+    /// Normalizes UTF-16 XML (LE/BE, with or without BOM) to UTF-8 and rejects invalid UTF-8.
+    /// swift-corelibs-foundation's XMLParser (libxml2 on Linux and Windows) traps with SIGILL
+    /// in _NSXMLParserStartElementNs if given invalid UTF-8 bytes (e.g., damaged SFM files).
+    static func normalizeToUTF8(_ bytes: Data) -> Data? {
         let encoding: String.Encoding?
         let body: Data
         if bytes.starts(with: [0xFF, 0xFE]) {
@@ -278,21 +278,26 @@ enum SafeXML {
             encoding = nil
             body = bytes
         }
-        guard let encoding, var text = String(data: body, encoding: encoding) else { return bytes }
-        if text.hasPrefix("<?xml"), let end = text.range(of: "?>") {
-            let decl = String(text[..<end.upperBound])
-            let rewritten = decl.replacingOccurrences(
-                of: #"(encoding\s*=\s*["'])utf-16(?:le|be)?(["'])"#,
-                with: "$1utf-8$2",
-                options: [.regularExpression, .caseInsensitive]
-            )
-            text.replaceSubrange(..<end.upperBound, with: rewritten)
+        if let encoding {
+            guard var text = String(data: body, encoding: encoding) else { return nil }
+            if text.hasPrefix("<?xml"), let end = text.range(of: "?>") {
+                let decl = String(text[..<end.upperBound])
+                let rewritten = decl.replacingOccurrences(
+                    of: #"(encoding\s*=\s*["'])utf-16(?:le|be)?(["'])"#,
+                    with: "$1utf-8$2",
+                    options: [.regularExpression, .caseInsensitive]
+                )
+                text.replaceSubrange(..<end.upperBound, with: rewritten)
+            }
+            return Data(text.utf8)
         }
-        return Data(text.utf8)
+        // Reject raw invalid UTF-8 so libxml2 never passes malformed bytes to _NSXMLParserStartElementNs.
+        guard String(data: bytes, encoding: .utf8) != nil else { return nil }
+        return bytes
     }
 
     static func parse(_ bytes: Data, delegate: XMLParserDelegate) -> Bool {
-        let normalized = normalizeToUTF8(bytes)
+        guard let normalized = normalizeToUTF8(bytes) else { return false }
         return lock.withLock {
             let parser = XMLParser(data: normalized)
             parser.shouldResolveExternalEntities = false
