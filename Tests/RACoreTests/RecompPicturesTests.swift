@@ -425,14 +425,14 @@ private func writeXDVDFS(to url: URL, partitionOffset: UInt64 = 0, files: [(name
     }
 }
 
-/// Builds a synthetic PS3 TROPHY.TRP archive with XML and PNGs.
+/// Builds a synthetic PS3 TROPHY.TRP archive with XML and PNGs. As in a real one, TROPCONF.SFM has no names.
 private func buildTRP(_ trophies: [(id: Int, name: String, detail: String, png: Data)]) -> Data {
     var xml = "<trophyconf><npcommid>NPWR99999_00</npcommid>"
     for t in trophies {
         xml += "<trophy id=\"\(String(format: "%03d", t.id))\" hidden=\"no\" ttype=\"B\"><name>\(t.name)</name><detail>\(t.detail)</detail></trophy>"
     }
     xml += "</trophyconf>"
-    var files: [(String, Data)] = [("TROPCONF.SFM", Data(xml.utf8))]
+    var files: [(String, Data)] = [("TROPCONF.SFM", Data(xml.replacingOccurrences(of: "<name>.*?</detail>", with: "", options: .regularExpression).utf8)), ("TROP.SFM", Data(xml.utf8))]
     for t in trophies {
         files.append((String(format: "TROP%03d.PNG", t.id), t.png))
     }
@@ -849,6 +849,15 @@ func xdvdfsReadsDefaultXexFromDiscImage(partitionOffset: UInt64) throws {
     let fromTRP = await RecompPictures.find(req1, cache: nil, transport: ThrowingTransport(), ra: nil, rpcs3Trophies: nil)
     #expect(fromTRP == [0: fakePNG(1), 1: fakePNG(2), 2: fakePNG(3)])
 
+    // The same file inside the game's disc image. Another game's image isn't opened.
+    try writeFile(iso(["PS3_GAME/TROPDIR/NPWR01234_00/TROPHY.TRP": trpData]), dir, "roms/inFAMOUS 2 (USA).iso")
+    try writeFile(iso(["PS3_GAME/TROPDIR/NPWR01234_00/TROPHY.TRP": trpData]), dir, "other/Another Game (USA).iso")
+    for (folder, expected) in [("roms", fromTRP), ("other", [:])] {
+        var image = req1
+        image.folders = [dir.appendingPathComponent(folder)]
+        #expect(await RecompPictures.find(image, cache: nil, transport: ThrowingTransport(), ra: nil, rpcs3Trophies: nil) == expected)
+    }
+
     // Source 2: rpcs3Trophies installed folder (with a wrong set alongside the right set)
     let wrongXML = "<trophyconf><npcommid>NPWR00001_00</npcommid><trophy id=\"000\" hidden=\"no\" ttype=\"B\"><name>Wrong</name><detail>No</detail></trophy></trophyconf>"
     try writeFile(Data(wrongXML.utf8), dir, "rpcs3/NPWR00001_00/TROPCONF.SFM")
@@ -1110,6 +1119,32 @@ func xdvdfsReadsDefaultXexFromDiscImage(partitionOffset: UInt64) throws {
     #expect(RecompPictures.saved(changedReq, cache: cache).isEmpty)
     let rechecked = await RecompPictures.find(changedReq, cache: cache, transport: emptyTransport, ra: nil, rpcs3Trophies: nil, networkTimeout: 5, now: { day0.addingTimeInterval(100 * 86_400) })
     #expect(rechecked.isEmpty && emptyTransport.urls.count == 2)
+}
+
+@Test func theUsersOwnFilesAreLookedAtEveryTimeEvenAfterNothingWasFound() async throws {
+    let dir = tempDir(), day0 = Date(timeIntervalSince1970: 1_700_000_000)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let trp = buildTRP([(0, "One", "", fakePNG(7)), (1, "Two", "", fakePNG(8)), (2, "Three", "", fakePNG(9))])
+    for place in ["games", "rpcs3"] {
+        let cache = DiskCache(directory: dir.appendingPathComponent("cache-\(place)")), trophies = dir.appendingPathComponent("rpcs3")
+        let entries = ["One", "Two", "Three"].enumerated().map { RecompPictures.Entry(id: $0.offset, title: $0.element, description: "") }
+        let request = RecompPictures.Request(gameID: "g", titles: ["Test Game"], console: "x360", entries: entries, folders: [dir.appendingPathComponent("games")])
+        let web = FakeTransport { _ in (Data(#"{"total":0,"items":[]}"#.utf8), 200) }
+        func find(_ day: Double) async -> [Int: Data] {
+            await RecompPictures.find(request, cache: cache, transport: web, ra: nil, rpcs3Trophies: trophies, networkTimeout: 5, now: { day0.addingTimeInterval(day * 86_400) })
+        }
+        #expect(await find(0).isEmpty && web.urls.count == 1)
+        // The next day the game is there, as files or played in RPCS3.
+        if place == "games" {
+            try writeFile(trp, dir, "games/PS3_GAME/TROPDIR/NPWR01234_00/TROPHY.TRP")
+        } else {
+            let rows = entries.map { "<trophy id=\"\($0.id)\" hidden=\"no\" ttype=\"B\"><name>\($0.title)</name><detail></detail></trophy>" }.joined()
+            try writeFile(Data("<trophyconf>\(rows)</trophyconf>".utf8), dir, "rpcs3/NPWR01234_00/TROPCONF.SFM")
+            for i in 0..<3 { try writeFile(fakePNG(UInt8(7 + i)), dir, "rpcs3/NPWR01234_00/TROP00\(i).PNG") }
+        }
+        #expect(await find(1) == [0: fakePNG(7), 1: fakePNG(8), 2: fakePNG(9)] && web.urls.count == 1)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("games"))
+    }
 }
 
 @Test func networkTimeoutKeepsWhatArrivedAndDoesNotCacheNothing() async throws {

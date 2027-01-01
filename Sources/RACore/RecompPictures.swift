@@ -46,18 +46,20 @@ struct RecompPictures: Sendable {
         let fp = fingerprint(request.entries)
         let startedAt = now()
 
+        // Nothing was found lately: only the user's own files are looked at again, where the game can have been added since.
+        var onlyLocal = false
         if let disk = cache?.get(key, as: CachedPictures.self), disk.value.fingerprint == fp {
             if !disk.value.images.isEmpty {
                 let valid = decodeCached(disk.value.images, entries: request.entries)
                 if !valid.isEmpty { return valid }
             } else if startedAt.timeIntervalSince(disk.savedAt) < nothingMaxAge {
-                return [:]
+                onlyLocal = true
             }
         }
 
         let titleKeys = Set(request.titles.flatMap { Titles.keys($0) }.filter { !$0.isEmpty })
 
-        // Source 1: User's own game files (ReXGlue TOML, Xbox 360 XEX/ISO, PS3 TROPHY.TRP)
+        // Source 1: User's own game files (ReXGlue TOML, Xbox 360 XEX/ISO, PS3 TROPHY.TRP, also in a disc image)
         if let local = findInFolders(request, titleKeys: titleKeys), !local.isEmpty {
             cache?.put(key, CachedPictures(fingerprint: fp, images: encodeCached(local)), savedAt: now())
             return local
@@ -78,7 +80,7 @@ struct RecompPictures: Sendable {
             return result.images
         }
         let isXbox = request.console.lowercased() == "x360"
-        if isXbox {
+        if isXbox, !onlyLocal {
             let images = await findAtMicrosoft()
             if !images.isEmpty { return images }
         }
@@ -88,6 +90,7 @@ struct RecompPictures: Sendable {
             cache?.put(key, CachedPictures(fingerprint: fp, images: encodeCached(rpcs3)), savedAt: now())
             return rpcs3
         }
+        if onlyLocal { return [:] }
 
         if !isXbox {
             let images = await findAtMicrosoft()
@@ -349,7 +352,11 @@ struct RecompPictures: Sendable {
             }
 
             // 1c. PS3 TROPHY.TRP
-            for url in found.trps {
+            let inDiscs = found.isos.flatMap { iso in
+                let sets = iso.appendingPathComponent("PS3_GAME/TROPDIR")
+                return (PS3Disc(sets)?.children ?? []).map { sets.appendingPathComponent($0 + "/TROPHY.TRP") }
+            }
+            for url in found.trps + inDiscs {
                 if let images = loadTRP(url, entries: request.entries), !images.isEmpty {
                     return images
                 }
@@ -590,7 +597,7 @@ struct RecompPictures: Sendable {
 
     // MARK: - 1c. PS3 TROPHY.TRP & Source 2: RPCS3 installed trophy sets
 
-    private static let ps3MetadataNames = ["TROP_01.SFM", "TROP_18.SFM", "TROPCONF.SFM", "TROP.SFM"]
+    private static let ps3MetadataNames = ["TROP_01.SFM", "TROP_18.SFM", "TROP.SFM", "TROPCONF.SFM"]  // TROPCONF has no names inside a TROPHY.TRP
 
     private static func loadTRP(_ url: URL, entries: [Entry]) -> [Int: Data]? {
         guard let data = PS3File.read(url, limit: 64 << 20),
