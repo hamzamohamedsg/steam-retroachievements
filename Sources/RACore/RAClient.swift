@@ -91,7 +91,9 @@ public final class RAClient: RAProviding {
     }
 
     func request(_ endpoint: String, _ params: [String: String]) async throws -> Data {
-        let url = Self.url(base: "https://retroachievements.org/API/\(endpoint)", params: params.merging(["y": credentials.apiKey]) { $1 })
+        guard let url = Self.url(base: "https://retroachievements.org/API/\(endpoint)", params: params.merging(["y": credentials.apiKey]) { $1 }) else {
+            throw RAError.network
+        }
         // URLError descriptions include the request URL, and with it the API key: never let them escape.
         let data: Data, status: Int
         do { (data, status) = try await transport.get(url) } catch { throw RAError.network }
@@ -101,13 +103,16 @@ public final class RAClient: RAProviding {
     }
 
     /// Builds the query by hand: URLComponents leaves "&" and "+" unescaped inside values, which would corrupt an API key.
-    static func url(base: String, params: [String: String]) -> URL {
+    static func url(base: String, params: [String: String]) -> URL? {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#")
-        let query = params.sorted { $0.key < $1.key }
-            .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed)!)" }
-            .joined(separator: "&")
-        return URL(string: "\(base)?\(query)")!
+        var pairs: [String] = []
+        pairs.reserveCapacity(params.count)
+        for (key, value) in params.sorted(by: { $0.key < $1.key }) {
+            guard let encoded = value.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            pairs.append("\(key)=\(encoded)")
+        }
+        return URL(string: "\(base)?\(pairs.joined(separator: "&"))")
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {

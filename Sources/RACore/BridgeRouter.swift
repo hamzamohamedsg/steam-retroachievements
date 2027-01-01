@@ -21,7 +21,8 @@ public struct BridgeRouter: Sendable {
         } catch {
             // Only our own error names reach the page; other errors' descriptions can carry URLs with the API key.
             let text = (error as? RAError).map { "\($0)" } ?? (error as? SteamGridDBError).map { "\($0)" } ?? "internal error"
-            let message = String(decoding: try! JSONEncoder().encode(text), as: UTF8.self)
+            let encoded = (try? JSONEncoder().encode(text)) ?? Data("\"internal error\"".utf8)
+            let message = String(decoding: encoded, as: UTF8.self)
             return "window.__sra.receive({\"id\":\(id),\"error\":\(message)})"
         }
     }

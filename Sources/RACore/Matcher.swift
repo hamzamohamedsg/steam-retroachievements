@@ -176,12 +176,12 @@ public actor Matcher {
     /// Hash, base verification and candidate consoles; the stored hash is reused while the file is unchanged.
     private func romState(_ rom: String, _ launch: EmulatorLaunch, preferred: Int?) -> RomState {
         let target = RomHasher.followPlaylist(rom)
-        let attrs = try? FileManager.default.attributesOfItem(atPath: target)
-        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        let modified = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let meta = LocalFile.metadata(target)
+        let size = meta.map { Int64(bitPattern: $0.size) } ?? 0
+        let modified = meta?.modified.timeIntervalSince1970 ?? 0
         // Unchanged file with a stored fingerprint: skip hashing, disc images are slow to read.
         if let r = store.record(romPath: rom), preferred == nil || preferred == r.consoleId,
-           r.size == size, r.modified == modified, attrs != nil, let h = r.hash {
+           r.size == size, r.modified == modified, meta != nil, let h = r.hash {
             return RomState(hash: h, base: .unrecognizedHash, consoles: [r.consoleId], size: size, modified: modified)
         }
         let fps = hasher.allFingerprints(romPath: rom)

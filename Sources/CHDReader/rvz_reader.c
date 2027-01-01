@@ -55,7 +55,8 @@ typedef struct {
   raw_entry_t* raw;
   group_entry_t* groups;
   uint8_t* input, *packed, *chunk_data;
-  uint32_t cached_group;
+  uint32_t cached_group, cached_size;
+  uint64_t cached_offset;
 } rvz_t;
 
 static _Thread_local int read_failed;
@@ -164,7 +165,7 @@ static int load_group(rvz_t* h, uint32_t index, uint64_t offset, uint32_t size) 
   uint32_t stored = group->size & ~COMPRESSED_FLAG;
   uint32_t method = (group->size & COMPRESSED_FLAG) ? h->method : (uint32_t)METHOD_NONE;
 
-  if (h->cached_group == index) return 1;
+  if (h->cached_group == index && h->cached_offset == offset && h->cached_size == size) return 1;
   h->cached_group = NO_GROUP;
 
   if (stored == 0) {
@@ -180,6 +181,8 @@ static int load_group(rvz_t* h, uint32_t index, uint64_t offset, uint32_t size) 
     }
   }
   h->cached_group = index;
+  h->cached_offset = offset;
+  h->cached_size = size;
   return 1;
 }
 
@@ -187,6 +190,7 @@ static size_t rvz_read(void* handle, void* buffer, size_t requested) {
   rvz_t* h = (rvz_t*)handle;
   uint8_t* out = (uint8_t*)buffer;
   size_t total = 0;
+  if (!h || !buffer) return 0;
 
   while (total < requested && h->position < h->iso_size) {
     const raw_entry_t* entry = NULL;
@@ -241,6 +245,7 @@ static void rvz_close(void* handle) {
 
 static void rvz_seek(void* handle, int64_t offset, int origin) {
   rvz_t* h = (rvz_t*)handle;
+  if (!h) return;
   uint64_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? h->position : h->iso_size;
   if (offset < 0) {
     uint64_t back = (uint64_t)(-(offset + 1)) + 1;
@@ -251,7 +256,7 @@ static void rvz_seek(void* handle, int64_t offset, int origin) {
 }
 
 static int64_t rvz_tell(void* handle) {
-  return (int64_t)((rvz_t*)handle)->position;
+  return handle ? (int64_t)((rvz_t*)handle)->position : 0;
 }
 
 /* Reads a table, which is compressed with the file's method, and returns it decoded (NULL on damage). */
@@ -348,6 +353,7 @@ static int load_tables(rvz_t* h) {
 }
 
 static void* rvz_open(const char* path) {
+  if (!path) return NULL;
   rvz_t* h = (rvz_t*)calloc(1, sizeof(rvz_t));
   read_failed = 0;
   if (!h) return NULL;

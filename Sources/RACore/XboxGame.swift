@@ -26,7 +26,8 @@ enum XboxGame {
     }
 
     static func achievements(inXEX url: URL) -> [Achievement]? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        guard LocalFile.isRegularFile(url, followSymlinks: true),
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size >= 24, size <= UInt64(maxDecompressedSize),
               (try? handle.seek(toOffset: 0)) != nil,
@@ -336,7 +337,8 @@ enum XboxGame {
         }
 
         static func achievements(in url: URL) -> [Achievement]? {
-            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+            guard LocalFile.isRegularFile(url, followSymlinks: true),
+                  let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
             guard let fileSize = try? handle.seekToEnd(), fileSize >= 33 * sectorSize else { return nil }
 
@@ -751,6 +753,7 @@ enum XboxGame {
             mutating func alignForUncompressed() -> Bool {
                 let fullWords = bitsLeft / 16
                 let rem = bitsLeft % 16
+                guard pos >= fullWords * 2 else { return false }
                 pos -= fullWords * 2
                 bitBuf = 0
                 bitsLeft = 0

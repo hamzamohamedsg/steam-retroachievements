@@ -119,7 +119,7 @@ public enum Updater {
 
         let root = layout.archiveRoot.isEmpty ? unpacked : unpacked.appendingPathComponent(layout.archiveRoot)
         func regularFile(_ name: String) -> Bool {
-            (try? fm.attributesOfItem(atPath: root.appendingPathComponent(name).path)[.type] as? FileAttributeType) == .typeRegular
+            LocalFile.isRegularFile(root.appendingPathComponent(name))
         }
         guard let program = layout.program.split(separator: "/").first, regularFile(layout.program),
               layout.required.allSatisfy(regularFile), let contents = try? fm.contentsOfDirectory(atPath: root.path) else { throw UpdateFailure.incomplete }
@@ -252,8 +252,16 @@ public enum Updater {
 
     /// The listing already refused these; this catches a tar whose listing looks different from the ones known here.
     static func containsSymlink(_ folder: URL) -> Bool {
-        guard let items = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return true }
-        for case let url as URL in items where (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { return true }
+        let fm = FileManager.default
+        var queue = [folder]
+        while let dir = queue.popLast() {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return true }
+            for name in names {
+                let child = dir.appendingPathComponent(name)
+                if LocalFile.isSymlink(child) { return true }
+                if LocalFile.fileType(child) == .typeDirectory { queue.append(child) }
+            }
+        }
         return false
     }
 

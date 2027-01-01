@@ -182,7 +182,10 @@ public struct SteamGridDB: Sendable {
         guard !key.isEmpty else { return ArtworkURLs() }
         let images = try await match(title: title, includeIcon: false).images, found = images.mapValues(\.url)
         // Steam freezes for a moment while it unpacks a huge one, and only saved logos can be shrunk (`smallerLogo` in inject.js).
-        let logo = images["logo"].map { ($0.width ?? 0) * ($0.height ?? 0) > 12_000_000 ? $0.thumb : $0.url }
+        let logo = images["logo"].map { opt -> String in
+            let w = opt.width ?? 0, h = opt.height ?? 0
+            return (w > 0 && h > 0 && w > 12_000_000 / h) ? opt.thumb : opt.url
+        }
         return ArtworkURLs(grid: found["grid"], wide: found["wide"], hero: found["hero"], logo: logo)
     }
 

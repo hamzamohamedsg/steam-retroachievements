@@ -11,6 +11,7 @@
 #define CD_FRAME_BYTES 2448
 #define DVD_FRAME_BYTES 2048
 #define MAX_TRACKS 99
+#define MAX_HUNK_BYTES (64u << 20)
 #define GD_HIGH_DENSITY_LBA 45000
 
 typedef struct {
@@ -78,22 +79,28 @@ static int read_track(chd_file* chd, uint32_t index, track_t* t, int* gdrom) {
   return 1;
 }
 
-/* Where each track sits on the disc, in the same sector numbering ISO 9660 extents use. */
-static void layout(track_t* tracks, int count, int gdrom) {
-  int32_t position = 0;
-  uint32_t chd_frame = 0;
+/* Where each track sits on the disc, in the same sector numbering ISO 9660 extents use. Returns 0 on overflow. */
+static int layout(track_t* tracks, int count, int gdrom) {
+  int64_t position = 0;
+  uint64_t chd_frame = 0;
   for (int i = 0; i < count; i++) {
     track_t* t = &tracks[i];
-    int32_t in_file = t->pregap_in_file ? t->pregap : 0;
+    int64_t in_file = t->pregap_in_file ? (int64_t)t->pregap : 0;
     if (i == 0) position = -in_file;      /* sector 0 is where the first track proper starts */
-    else if (!t->pregap_in_file) position += t->pregap;
-    t->first = position + in_file;
-    if (gdrom && i == 2) t->first = GD_HIGH_DENSITY_LBA;
-    t->start = t->first - in_file;
-    t->chd_frame = chd_frame;
-    position = t->start + (int32_t)t->frames;
-    chd_frame += t->frames + t->pad;
+    else if (!t->pregap_in_file) position += (int64_t)t->pregap;
+    int64_t first = position + in_file;
+    if (gdrom && i == 2) first = GD_HIGH_DENSITY_LBA;
+    int64_t start = first - in_file;
+    if (first < 0 || first > INT32_MAX || start < INT32_MIN || start > INT32_MAX || chd_frame > UINT32_MAX)
+      return 0;
+    t->first = (int32_t)first;
+    t->start = (int32_t)start;
+    t->chd_frame = (uint32_t)chd_frame;
+    position = start + (int64_t)t->frames;
+    chd_frame += (uint64_t)t->frames + (uint64_t)t->pad;
+    if (position > INT32_MAX || chd_frame > UINT32_MAX) return 0;
   }
+  return 1;
 }
 
 static void close_track(void* track_handle) {
@@ -107,6 +114,7 @@ static void close_track(void* track_handle) {
 
 static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterator_t* iterator) {
   (void)iterator;
+  if (!path) return NULL;
   /* Not chd_open: on Windows it takes the path in the ANSI code page. */
   FILE* file = utf8_fopen(path);
   chd_file* chd = NULL;
@@ -135,7 +143,7 @@ static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterato
   } else {
     h->frame_bytes = CD_FRAME_BYTES;
     while (count < MAX_TRACKS && read_track(chd, (uint32_t)count, &tracks[count], &gdrom)) count++;
-    layout(tracks, count, gdrom);
+    if (!layout(tracks, count, gdrom)) { close_track(h); return NULL; }
   }
 
   int pick = -1;
@@ -146,7 +154,7 @@ static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterato
         wanted == (uint32_t)i + 1)
       pick = i;
   }
-  if (pick < 0 || header->hunkbytes == 0 || header->hunkbytes % h->frame_bytes != 0) { close_track(h); return NULL; }
+  if (pick < 0 || header->hunkbytes == 0 || header->hunkbytes > MAX_HUNK_BYTES || header->hunkbytes % h->frame_bytes != 0) { close_track(h); return NULL; }
 
   h->track = tracks[pick];
   h->frames_per_hunk = header->hunkbytes / h->frame_bytes;
@@ -164,7 +172,7 @@ static size_t read_sector(void* track_handle, uint32_t sector, void* buffer, siz
   track_reader_t* h = (track_reader_t*)track_handle;
   uint8_t* out = (uint8_t*)buffer;
   size_t total = 0;
-  if (!h) return 0;
+  if (!h || !buffer) return 0;
 
   for (int64_t lba = sector; requested_bytes > 0; lba++) {
     int64_t index = lba - h->track.start;
@@ -206,6 +214,7 @@ struct chd_image {
 };
 
 chd_image_t* chd_image_open(const char* path) {
+  if (!path) return NULL;
   /* Not chd_open: on Windows it takes the path in the ANSI code page. */
   FILE* file = utf8_fopen(path);
   chd_file* chd = NULL;
@@ -214,7 +223,7 @@ chd_image_t* chd_image_open(const char* path) {
   const chd_header* header = chd_get_header(chd);
   chd_image_t* image = NULL;
   /* A CD's frames are 2448 bytes, so its hunks aren't whole sectors. */
-  if (header->hunkbytes != 0 && header->hunkbytes % DVD_FRAME_BYTES == 0) image = (chd_image_t*)calloc(1, sizeof(chd_image_t));
+  if (header->hunkbytes != 0 && header->hunkbytes <= MAX_HUNK_BYTES && header->hunkbytes % DVD_FRAME_BYTES == 0) image = (chd_image_t*)calloc(1, sizeof(chd_image_t));
   if (!image) { chd_close(chd); fclose(file); return NULL; }
   image->file = file;
   image->chd = chd;

@@ -1,7 +1,4 @@
 import Foundation
-#if os(Windows)
-import WinSDK
-#endif
 
 struct RecompPictures: Sendable {
     struct Entry: Sendable, Equatable { var id: Int; var title: String; var description: String; var native: Int? = nil }
@@ -372,23 +369,13 @@ struct RecompPictures: Sendable {
     // Even a type-only URL.resourceValues query in Swift 6.4.2 converts the size to
     // a signed 32-bit value and traps on files between 2 and 4 GiB (#29).
     private static let fileKeys: [URLResourceKey] = []
-
-    private static func fileType(_ url: URL) -> FileAttributeType? {
-        let path = url.path.replacingOccurrences(of: "/", with: #"\"#)
-        let name = path.dropFirst().hasPrefix(":") ? #"\\?\"# + path : path
-        let flags = name.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
-        guard flags != DWORD.max, flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) == 0 else { return nil }
-        return flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 ? .typeDirectory : .typeRegular
-    }
     #else
     private static let fileKeys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+    #endif
 
     private static func fileType(_ url: URL) -> FileAttributeType? {
-        guard let values = try? url.resourceValues(forKeys: Set(fileKeys)), values.isSymbolicLink != true else { return nil }
-        if values.isDirectory == true { return .typeDirectory }
-        return values.isRegularFile == true ? .typeRegular : nil
+        LocalFile.fileType(url)
     }
-    #endif
 
     private static func walkFolder(_ root: URL, titleKeys: Set<String>, visited: inout Int, found: inout FolderFiles) {
         let fm = FileManager.default

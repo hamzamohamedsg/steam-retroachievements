@@ -74,7 +74,7 @@ public func runProcess(_ exe: String, _ args: [String]) -> (status: Int32, outpu
 /// as this windowless app hasn't: every Steam check flashed one. CREATE_NO_WINDOW runs it hidden.
 public func runProcessData(_ exe: String, _ args: [String], directory: URL? = nil) -> (status: Int32, output: Data) {
     var readEnd: HANDLE?, writeEnd: HANDLE?, pi = PROCESS_INFORMATION()
-    let cwd = directory.map { $0.withUnsafeFileSystemRepresentation { String(cString: $0!) } }
+    let cwd = directory.flatMap { $0.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } }
     let started: Bool = {
         guard CreatePipe(&readEnd, &writeEnd, nil, 0) else { return false }
         defer { CloseHandle(writeEnd) }
@@ -84,14 +84,18 @@ public func runProcessData(_ exe: String, _ args: [String], directory: URL? = ni
         // The list also keeps another launch's child from holding this pipe open.
         var size: SIZE_T = 0
         InitializeProcThreadAttributeList(nil, 1, 0, &size)
+        guard size > 0 else { return false }
         let memory = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
         defer { memory.deallocate() }
         let list = OpaquePointer(memory)
         guard InitializeProcThreadAttributeList(list, 1, 0, &size) else { return false }
         defer { DeleteProcThreadAttributeList(list) }
         let inherited = UnsafeMutablePointer<HANDLE?>.allocate(capacity: 1)  // the list points at it until CreateProcessW
-        defer { inherited.deallocate() }
         inherited.initialize(to: writeEnd)
+        defer {
+            inherited.deinitialize(count: 1)
+            inherited.deallocate()
+        }
         let handleList: DWORD_PTR = 0x0002_0002  // PROC_THREAD_ATTRIBUTE_HANDLE_LIST, a macro Swift doesn't import
         guard UpdateProcThreadAttribute(list, 0, handleList, inherited, SIZE_T(MemoryLayout<HANDLE?>.size), nil, nil) else { return false }
         var si = STARTUPINFOEXW()

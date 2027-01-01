@@ -228,7 +228,8 @@ actor CommunityAchievements {
                       let apps = steamApps(package.game) else { throw Failure.unavailable }
                 readers[id] = try CommunityReader(local.data, directory: directory, steamApps: apps)
             }
-            return try readers[id]!.request(command)
+            guard let reader = readers[id] else { throw Failure.reader }
+            return try reader.request(command)
         } catch {
             stop(id)
             throw error
@@ -247,7 +248,8 @@ private final class LineReader: @unchecked Sendable {
         Thread.detachNewThread { [weak self] in
             defer { try? handle.close() }
             while true {
-                let chunk = handle.availableData
+                // `read(upToCount:)` throws a Swift error instead of raising an uncaught ObjC exception like `availableData`.
+                let chunk = (try? handle.read(upToCount: 65_536)) ?? Data()
                 guard let self else { return }
                 condition.lock()
                 if chunk.isEmpty || buffer.count + chunk.count > maxBytes {
@@ -300,7 +302,7 @@ private final class CommunityReader {
                 throw CommunityAchievements.Failure.invalidPackage
             }
             let binary = unpacked.appendingPathComponent(CommunityAchievements.binaryName)
-            guard (try? fm.attributesOfItem(atPath: binary.path)[.type] as? FileAttributeType) == .typeRegular else {
+            guard LocalFile.isRegularFile(binary) else {
                 throw CommunityAchievements.Failure.invalidPackage
             }
             process.executableURL = binary
@@ -317,6 +319,10 @@ private final class CommunityReader {
             try process.run()
             reader = LineReader(output.fileHandleForReading)
         } catch {
+            try? input.fileHandleForReading.close()
+            try? input.fileHandleForWriting.close()
+            try? output.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
             try? fm.removeItem(at: temp)
             throw error
         }

@@ -460,9 +460,12 @@ public final class BridgeHandler: BridgeHandling {
     private func chooseArtworkFile(kind: String) async -> ArtworkFileResult {
         guard let path = await actions.chooseFile() else { return ArtworkFileResult() }
         let name = (path as NSString).lastPathComponent
-        let size = ((try? FileManager.default.attributesOfItem(atPath: Self.resolvePath(path)))?[.size] as? NSNumber)?.intValue ?? 0
-        guard size <= SteamGridDB.maxImageBytes else { return ArtworkFileResult(error: "\(name) is larger than 20 MB.") }
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let ext = SteamGridDB.imageType(data) else {
+        let resolved = Self.resolvePath(path)
+        guard let meta = LocalFile.metadata(resolved), meta.type == .typeRegular else {
+            return ArtworkFileResult(error: "\(name) isn't a PNG or JPEG image.")
+        }
+        guard meta.size <= UInt64(SteamGridDB.maxImageBytes) else { return ArtworkFileResult(error: "\(name) is larger than 20 MB.") }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: resolved)), let ext = SteamGridDB.imageType(data) else {
             return ArtworkFileResult(error: "\(name) isn't a PNG or JPEG image.")
         }
         guard kind != "icon" || ext == "png" else { return ArtworkFileResult(error: "Icons have to be PNG images.") }
@@ -789,11 +792,11 @@ public final class BridgeHandler: BridgeHandling {
         }
     }
 
-    static let encoder: JSONEncoder = {
+    static var encoder: JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
         return e
-    }()
+    }
 
     private func encode<T: Encodable>(_ v: T) throws -> Data { try Self.encoder.encode(v) }
 }

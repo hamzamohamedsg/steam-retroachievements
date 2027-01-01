@@ -9,7 +9,8 @@ import FoundationXML
 enum PS3File {
     static func read(_ url: URL, limit: Int = 2 << 20) -> Data? {
         if let disc = PS3Disc(url) { return disc.read(limit: limit) }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        guard LocalFile.isRegularFile(url, followSymlinks: true),
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size > 0, size <= limit,
               (try? handle.seek(toOffset: 0)) != nil,
@@ -36,14 +37,15 @@ enum PS3File {
         let keys = data.le(8), values = data.le(12), count = data.le(16)
         guard count <= 4096, 20 + count * 16 <= keys, keys <= values, values <= data.count else { return nil }
         var result = [String: String]()
+        let base = data.startIndex
         for i in 0..<count {
             let p = 20 + i * 16, key = keys + data.le(p, 2), type = data.le(p + 2, 2)
             let length = data.le(p + 4), start = values + data.le(p + 12)
-            guard key < values, start + length <= data.count, length <= data.le(p + 8),
-                  let end = data[key..<values].firstIndex(of: 0) else { return nil }
-            let name = String(decoding: data[key..<end], as: UTF8.self)
+            guard key < values, start <= data.count, length <= data.count - start, length <= data.le(p + 8),
+                  let end = data[(base + key)..<(base + values)].firstIndex(of: 0) else { return nil }
+            let name = String(decoding: data[(base + key)..<end], as: UTF8.self)
             if type == 0x0204 || type == 4 {
-                result[name] = String(decoding: data[start..<(start + length)].prefix { $0 != 0 }, as: UTF8.self)
+                result[name] = String(decoding: data[(base + start)..<(base + start + length)].prefix { $0 != 0 }, as: UTF8.self)
             } else if type == 0x0404, length == 4 {
                 result[name] = String(data.le(start))
             }
@@ -90,19 +92,20 @@ enum PS3File {
             guard data.count >= 64, data.be(0) == 0xdca24d00, data.be(20) == 64 else { return nil }
             let count = data.be(16), end = 64 + count * 64
             guard count <= 4096, end <= data.count else { return nil }
+            let base = data.startIndex
             bytes = data
             for i in 0..<count {
                 let p = 64 + 64 * i
-                let name = String(decoding: data[p..<(p + 32)].prefix { $0 != 0 }, as: UTF8.self)
+                let name = String(decoding: data[(base + p)..<(base + p + 32)].prefix { $0 != 0 }, as: UTF8.self)
                 guard let start = Int(exactly: data.wide(p + 32)), let size = Int(exactly: data.wide(p + 40)),
                       start >= end, size <= data.count, start <= data.count - size else { return nil }
-                files[name] = start..<(start + size)
+                files[name] = (base + start)..<(base + start + size)
             }
         }
 
         subscript(name: String) -> Data? {
             guard let range = files[name], range.count <= 2 << 20 else { return nil }
-            return bytes.subdata(in: range)
+            return Data(bytes[range])
         }
     }
 }
@@ -133,6 +136,7 @@ struct PS3Disc {
         }
 
         func read(_ offset: UInt64, _ count: Int) -> Data? {
+            guard count >= 0 else { return nil }
             if let file {
                 guard (try? file.seek(toOffset: offset)) != nil, let data = try? file.read(upToCount: count), data.count == count else { return nil }
                 return data
@@ -183,23 +187,27 @@ struct PS3Disc {
         return item.flatMap { body(file, $0, wide) }
     }
 
-    private static func bytes(_ file: Source, _ sector: Int, _ count: Int) -> Data? { file.read(UInt64(sector) * 2048, count) }
+    private static func bytes(_ file: Source, _ sector: Int, _ count: Int) -> Data? {
+        guard sector >= 0, count >= 0 else { return nil }
+        return file.read(UInt64(sector) * 2048, count)
+    }
 
     private static func item(_ data: Data, _ p: Int) -> Item {
-        Item(start: data.le(p + 2), size: data.le(p + 10), isFolder: data[p + 25] & 2 != 0)
+        Item(start: data.le(p + 2), size: data.le(p + 10), isFolder: data[data.startIndex + p + 25] & 2 != 0)
     }
 
     private static func list(_ file: Source, _ folder: Item, _ wide: Bool) -> [(name: String, item: Item)] {
-        guard folder.isFolder, folder.size <= 1 << 20, let data = bytes(file, folder.start, folder.size) else { return [] }
+        guard folder.isFolder, folder.size >= 0, folder.size <= 1 << 20, let data = bytes(file, folder.start, folder.size) else { return [] }
+        let base = data.startIndex
         var result = [(name: String, item: Item)](), p = 0
         while p + 33 < data.count {
-            let length = Int(data[p]), name = p + 33, end = name + Int(data[p + 32])
+            let length = Int(data[base + p]), name = p + 33, end = name + Int(data[base + p + 32])
             // Entries don't cross sectors: the rest of this one is empty.
             guard length > 0 else { p = (p / 2048 + 1) * 2048; continue }
             guard end <= p + length, p + length <= data.count else { break }
             // The first two are the folder itself and the one it's in, named 0 and 1.
-            if end > name, !(end == name + 1 && data[name] < 2) {
-                let text = String(data: data[name..<end], encoding: wide ? .utf16BigEndian : .utf8) ?? ""
+            if end > name, !(end == name + 1 && data[base + name] < 2) {
+                let text = String(data: data[(base + name)..<(base + end)], encoding: wide ? .utf16BigEndian : .utf8) ?? ""
                 result.append((text.hasSuffix(";1") ? String(text.dropLast(2)) : text, item(data, p)))
             }
             p += length
@@ -210,10 +218,17 @@ struct PS3Disc {
 
 private extension Data {
     func le(_ p: Int, _ count: Int = 4) -> Int {
-        self[p..<(p + count)].reversed().reduce(0) { ($0 << 8) | Int($1) }
+        let i = startIndex + p
+        return self[i..<(i + count)].reversed().reduce(0) { ($0 << 8) | Int($1) }
     }
-    func be(_ p: Int) -> Int { self[p..<(p + 4)].reduce(0) { ($0 << 8) | Int($1) } }
-    func wide(_ p: Int) -> UInt64 { self[p..<(p + 8)].reduce(0) { ($0 << 8) | UInt64($1) } }
+    func be(_ p: Int) -> Int {
+        let i = startIndex + p
+        return self[i..<(i + 4)].reduce(0) { ($0 << 8) | Int($1) }
+    }
+    func wide(_ p: Int) -> UInt64 {
+        let i = startIndex + p
+        return self[i..<(i + 8)].reduce(0) { ($0 << 8) | UInt64($1) }
+    }
 }
 
 final class TrophyMetadata: NSObject, XMLParserDelegate {

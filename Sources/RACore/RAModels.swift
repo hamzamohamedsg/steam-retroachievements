@@ -205,6 +205,10 @@ public struct RAUnlock: Codable, Equatable, Sendable {
 }
 
 enum RADate {
+    private static let formatterLock = NSLock()
+    /// DateFormatter wraps mutable ICU state and is not thread-safe on Linux/Windows.
+    private static let sharedFormatter: DateFormatter = makeFormatter()
+
     /// RA's endpoints write dates three ways: "2012-11-02 00:03:12", ISO 8601 with or without fractions, and "1985-09-13".
     static func parse(_ s: String) -> Date? {
         if s.contains("T") {
@@ -212,18 +216,25 @@ enum RADate {
             let stamp = s.contains(".") ? s.replacingOccurrences(of: #"\.[0-9]+"#, with: "", options: .regularExpression) : s
             return try? Date.ISO8601FormatStyle().parse(stamp)
         }
-        return formatter.date(from: s.count == 10 ? s + " 00:00:00" : s)
+        let text = s.count == 10 ? s + " 00:00:00" : s
+        return formatterLock.withLock { sharedFormatter.date(from: text) }
     }
 
-    static let formatter: DateFormatter = {
+    static func format(_ date: Date) -> String {
+        formatterLock.withLock { sharedFormatter.string(from: date) }
+    }
+
+    static var formatter: DateFormatter { makeFormatter() }
+
+    private static func makeFormatter() -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return f
-    }()
+    }
 
-    static let decoder: JSONDecoder = {
+    static var decoder: JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .custom { dec in
             let s = try dec.singleValueContainer().decode(String.self)
@@ -233,14 +244,14 @@ enum RADate {
             return date
         }
         return d
-    }()
+    }
 
-    static let encoder: JSONEncoder = {
+    static var encoder: JSONEncoder {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .custom { date, enc in
             var c = enc.singleValueContainer()
-            try c.encode(formatter.string(from: date))
+            try c.encode(format(date))
         }
         return e
-    }()
+    }
 }

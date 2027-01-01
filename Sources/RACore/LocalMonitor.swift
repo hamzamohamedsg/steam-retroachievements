@@ -1,6 +1,12 @@
 import Foundation
 #if os(Windows)
 import WinSDK
+#elseif os(macOS)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
 #endif
 
 protocol LocalSnapshot: Equatable, Sendable {
@@ -30,27 +36,105 @@ extension LocalSource {
 }
 
 enum LocalFile {
+    struct Metadata: Sendable {
+        let size: UInt64
+        let modified: Date
+        let type: FileAttributeType
+    }
+
     /// Whether one was saved within the last second: another save can follow right after.
     static func areFresh(_ saved: [String: Date?]) -> Bool {
         saved.values.contains { $0.map { abs($0.timeIntervalSinceNow) < 1 } ?? false }
     }
 
-    /// When a file was last saved. On Windows a save fails while anyone has that file open, even to
-    /// ask its date, and RPCS3 and RecompLauncher don't try again: an unlock could be lost. So this
-    /// asks the folder instead.
-    static func modified(_ path: String) -> Date? {
-        #if os(Windows)
-        var found = WIN32_FIND_DATAW()
-        // The prefix: without it, Windows doesn't find paths over 260 characters.
-        let name = path.dropFirst().hasPrefix(":") ? #"\\?\"# + path.replacingOccurrences(of: "/", with: #"\"#) : path
-        guard let handle = (Array(name.utf16) + [0]).withUnsafeBufferPointer({ FindFirstFileW($0.baseAddress, &found) }), handle != INVALID_HANDLE_VALUE else { return nil }
-        FindClose(handle)
-        let ticks = UInt64(found.ftLastWriteTime.dwHighDateTime) << 32 | UInt64(found.ftLastWriteTime.dwLowDateTime)
-        return Date(timeIntervalSince1970: Double(ticks) / 1e7 - 11_644_473_600)
-        #else
-        return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
-        #endif
+    #if os(Windows)
+    /// Normalizes a path for Win32 wide APIs (`\\?\` avoids the 260-char limit and strips Foundation's leading slash on `/C:/...`).
+    static func windowsPath(_ raw: String) -> String {
+        var path = raw.replacingOccurrences(of: "/", with: #"\"#)
+        if path.hasPrefix(#"\"#), path.dropFirst(2).hasPrefix(":") { path.removeFirst() }
+        if path.hasPrefix(#"\\?\"#) { return path }
+        return path.dropFirst().hasPrefix(":") ? #"\\?\"# + path : path
     }
+
+    /// File size, modification date and type via Win32, avoiding both Foundation's signed 32-bit size
+    /// conversion in Swift 6.4.2 (#29, traps on 2-4 GiB files) and opening the file handle (which breaks
+    /// RPCS3/RecompLauncher saves on Windows).
+    static func metadata(_ path: String) -> Metadata? {
+        var found = WIN32_FIND_DATAW()
+        let name = windowsPath(path)
+        guard let handle = (Array(name.utf16) + [0]).withUnsafeBufferPointer({ FindFirstFileW($0.baseAddress, &found) }),
+              handle != INVALID_HANDLE_VALUE else { return nil }
+        FindClose(handle)
+        let size = UInt64(found.nFileSizeHigh) << 32 | UInt64(found.nFileSizeLow)
+        let ticks = UInt64(found.ftLastWriteTime.dwHighDateTime) << 32 | UInt64(found.ftLastWriteTime.dwLowDateTime)
+        let modified = Date(timeIntervalSince1970: Double(ticks) / 1e7 - 11_644_473_600)
+        let flags = found.dwFileAttributes
+        let type: FileAttributeType
+        if flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            type = .typeSymbolicLink
+        } else if flags & DWORD(FILE_ATTRIBUTE_DEVICE) != 0 {
+            type = .typeUnknown
+        } else if flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            type = .typeDirectory
+        } else {
+            type = .typeRegular
+        }
+        return Metadata(size: size, modified: modified, type: type)
+    }
+
+    static func fileType(_ url: URL) -> FileAttributeType? {
+        let name = windowsPath(url.path)
+        let flags = name.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        guard flags != DWORD.max, flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) == 0 else { return nil }
+        return flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 ? .typeDirectory : .typeRegular
+    }
+
+    static func isSymlink(_ url: URL) -> Bool {
+        let name = windowsPath(url.path)
+        let flags = name.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        return flags != DWORD.max && (flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) != 0
+    }
+
+    static func isRegularFile(_ url: URL, followSymlinks: Bool = false) -> Bool {
+        let target = followSymlinks ? url.resolvingSymlinksInPath() : url
+        return fileType(target) == .typeRegular
+    }
+
+    static func modified(_ path: String) -> Date? { metadata(path)?.modified }
+    #else
+    static func metadata(_ path: String) -> Metadata? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        let modified = (attrs[.modificationDate] as? Date) ?? .distantPast
+        let type = (attrs[.type] as? FileAttributeType) ?? .typeUnknown
+        return Metadata(size: size, modified: modified, type: type)
+    }
+
+    static func fileType(_ url: URL) -> FileAttributeType? {
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]),
+              values.isSymbolicLink != true else { return nil }
+        if values.isDirectory == true { return .typeDirectory }
+        return values.isRegularFile == true ? .typeRegular : nil
+    }
+
+    static func isSymlink(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+    }
+
+    static func isRegularFile(_ url: URL, followSymlinks: Bool = false) -> Bool {
+        if !followSymlinks { return fileType(url) == .typeRegular }
+        // O_NONBLOCK keeps a FIFO/named pipe from blocking while fstat checks the target file type.
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var info = stat()
+        return fstat(fd, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG
+    }
+
+    static func modified(_ path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    }
+    #endif
 }
 
 struct LocalSession<Source: LocalSource> {

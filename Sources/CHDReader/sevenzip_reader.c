@@ -77,6 +77,8 @@ int sevenzip_first_file(const char* path, size_t limit, uint16_t** name, size_t*
   UInt32 index;
   int found = 0;
 
+  if (!path || !name || !name_length || !data || !size) return 0;
+
   stream.vt.Read = stream_read;
   stream.vt.Seek = stream_seek;
   stream.file = utf8_fopen(path);
@@ -113,7 +115,7 @@ int sevenzip_first_file(const char* path, size_t limit, uint16_t** name, size_t*
           UInt32 block = 0xFFFFFFFF;
           Byte* output = NULL;
           size_t output_size = 0, offset = 0, processed = 0;
-          if (SzArEx_Extract(&db, &look.vt, index, &block, &output, &output_size, &offset, &processed, &alloc.vt, &alloc.vt) == SZ_OK && output && processed > 0) {
+          if (SzArEx_Extract(&db, &look.vt, index, &block, &output, &output_size, &offset, &processed, &alloc.vt, &alloc.vt) == SZ_OK && output && processed > 0 && offset <= output_size && processed <= output_size - offset) {
             if (offset > 0) memmove(output, output + offset, processed);
             *name = utf16;
             *name_length = length - 1;

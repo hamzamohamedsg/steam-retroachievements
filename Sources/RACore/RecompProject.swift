@@ -608,7 +608,9 @@ enum RecompProject {
             if c == ":" && nextIsBreak { return i }
             if (c == "." || c == "!" || c == "?") && nextIsBreak {
                 let prefix = String(chars[...i]).lowercased()
-                let isAbbrev = c == "." && abbrevSuffixes.contains { prefix.hasSuffix($0) && (prefix.count == $0.count || chars[i - $0.count].isWhitespace) }
+                let isAbbrev = c == "." && abbrevSuffixes.contains {
+                    prefix.hasSuffix($0) && (prefix.count == $0.count || prefix.dropLast($0.count).last?.isWhitespace == true)
+                }
                 if !isAbbrev { return i }
             }
         }

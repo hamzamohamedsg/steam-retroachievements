@@ -73,7 +73,11 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
 
     deinit {
         poller?.cancel()
+        probe?.cancel()
+        reinject?.cancel()
+        healthCheck?.cancel()
         socket?.close()
+        for (_, c) in pending { c.resume(throwing: SteamError.notConnected) }
     }
 
     public func start() {
@@ -120,7 +124,8 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     #elseif os(Windows)
     /// Not run yet (written on a Mac). A second steam.exe hands `-shutdown` to the running one; the steam: link then starts it again.
     public func restartSteam() async {
-        let steam = DebugMarker.defaultDirectories[0].appendingPathComponent("steam.exe").withUnsafeFileSystemRepresentation { String(cString: $0!) }
+        let exeURL = DebugMarker.defaultDirectories[0].appendingPathComponent("steam.exe")
+        let steam = exeURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? exeURL.path
         await Task.detached { _ = runProcess(steam, ["-shutdown"]) }.value
         for _ in 0..<60 where Self.steamProcess().running { try? await Task.sleep(for: .milliseconds(500)) }
         guard !Self.steamProcess().running else { return }

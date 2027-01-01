@@ -491,9 +491,9 @@ enum RecompLauncher {
     /// A game's original console from RecompLauncher's catalog, cached per file so polls never re-decode the ~22 MB file.
     static func catalogOrigin(in dataDirectory: URL, id: String) -> String? {
         let url = dataDirectory.appendingPathComponent("cache/pc-catalog.json")
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
-        let mod = attrs[.modificationDate] as? Date
-        let size = (attrs[.size] as? NSNumber)?.uint64Value
+        guard let meta = LocalFile.metadata(url.path) else { return nil }
+        let mod = meta.modified
+        let size = meta.size
         let key = folderKey(url)
         let origins: [String: String]
         if let cached = originCache.get(key, modified: mod, size: size) {

@@ -196,6 +196,7 @@ final class DevToolsSocket: @unchecked Sendable {
             switch type {
             case WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE:
                 // A message bigger than the buffer comes in fragments, the last one typed as the message.
+                guard Int(read) <= buffer.count else { break receiving }
                 message.append(contentsOf: buffer[..<Int(read)])
                 guard message.count <= maximumMessageSize else { break receiving }
                 if type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE {
@@ -222,8 +223,12 @@ final class DevToolsSocket: @unchecked Sendable {
             var error: Error? = SteamError.notConnected
             lock.lock()
             if open {
-                let code = bytes.withUnsafeMutableBytes { WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, $0.baseAddress, DWORD($0.count)) }
-                error = code == 0 ? nil : WinHTTPError(call: "WinHttpWebSocketSend", code: code)
+                if let count = DWORD(exactly: bytes.count) {
+                    let code = bytes.withUnsafeMutableBytes { WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, $0.baseAddress, count) }
+                    error = code == 0 ? nil : WinHTTPError(call: "WinHttpWebSocketSend", code: code)
+                } else {
+                    error = WinHTTPError(call: "WinHttpWebSocketSend", code: DWORD(ERROR_INVALID_PARAMETER))
+                }
             }
             lock.unlock()
             completion(error)

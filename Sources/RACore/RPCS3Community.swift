@@ -100,9 +100,12 @@ extension BridgeHandler {
         func picture(_ url: URL) -> String? { PS3File.png(PS3File.read(url, limit: 8 << 20)) }
         if p.index == 0 { return picture(provider.game.root.appendingPathComponent("PIC1.PNG")) }
         let folder = provider.library.directory.appendingPathComponent("screenshots/" + provider.game.serial)
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let newest = files.filter { $0.pathExtension.lowercased() == "png" }
-            .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let newest = names.filter { ($0 as NSString).pathExtension.lowercased() == "png" }
+            .map { name -> (URL, Date) in
+                let url = folder.appendingPathComponent(name)
+                return (url, LocalFile.modified(url.path) ?? .distantPast)
+            }
             .sorted { $0.1 > $1.1 }
         return newest.lazy.compactMap { picture($0.0) }.dropFirst(p.index - 1).first
     }

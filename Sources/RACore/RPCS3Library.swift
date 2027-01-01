@@ -96,7 +96,8 @@ struct RPCS3Library {
     func clockOffset(_ serial: String) -> TimeInterval {
         let key = "Console time offset (s)"
         let value = Self.config("custom_configs/config_\(serial).yml", in: directory)[key] ?? Self.config("config.yml", in: directory)[key]
-        return value.flatMap(TimeInterval.init) ?? 0
+        guard let offset = value.flatMap(TimeInterval.init), offset.isFinite else { return 0 }
+        return offset
     }
 
     init(directory root: URL, profile selected: String? = nil) {

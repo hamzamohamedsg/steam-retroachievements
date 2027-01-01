@@ -57,7 +57,7 @@ enum Tray {
             addIcon(hwnd)
 
             var msg = MSG()
-            while GetMessageW(&msg, nil, 0, 0) {  // Swift imports BOOL as a Bool, so -1 (error) also continues
+            while IsWindow(hwnd), GetMessageW(&msg, nil, 0, 0) {  // Swift imports BOOL as a Bool, so -1 (error) also continues
                 TranslateMessage(&msg)
                 DispatchMessageW(&msg)
             }
@@ -134,7 +134,8 @@ enum Tray {
     }
 
     static var programFolder: String {
-        URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent().withUnsafeFileSystemRepresentation { String(cString: $0!) }
+        let url = URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent()
+        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
     }
 
     private static func confirmUninstall(_ hwnd: HWND?) -> Bool {

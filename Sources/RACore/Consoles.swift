@@ -7,7 +7,11 @@ public struct Console: Equatable, Sendable {
     public let folders: [String]
     /// RetroArch cores without the `_libretro.<ext>` suffix, default first.
     public let cores: [String]
-    public var name: String { id == Consoles.ps3.id ? "PlayStation 3" : String(cString: rc_console_name(UInt32(id))) }
+    public var name: String {
+        if id == Consoles.ps3.id { return "PlayStation 3" }
+        guard let raw = UInt32(exactly: id) else { return "" }
+        return String(cString: rc_console_name(raw))
+    }
 }
 
 public enum Consoles {
