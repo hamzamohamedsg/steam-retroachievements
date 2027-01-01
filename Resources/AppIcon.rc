@@ -1,2 +1,2 @@
-// Windows: puts the app icon on SteamRetroAchievements.exe. Compiled with rc.exe; see the README.
+// Windows: puts the app icon on SteamRetroAchievements.exe. Compiled with rc.exe; see docs/building.md.
 1 ICON "AppIcon.ico"
