@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, setArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -167,6 +167,39 @@ test("an oversized logo is shrunk to Steam's own size before it's saved; other p
   await c.applyArt(12, { images: [["huge", "jpg", 2], ["small", "png", 2], ["broken", "png", 2], ["moving", "png", 2], ["huge", "png", 1]].map(([data, ext, assetType]) => ({ data, ext, assetType })) });
   assert.deepEqual(c.saved.sort(), [[12, "broken", "png", 2], [12, "c2hydW5r", "png", 2], [12, "huge", "png", 1], [12, "moving", "png", 2], [12, "small", "png", 2]]);
   assert.deepEqual(c.drawn, [[0, 0, 904, 720]]);
+});
+
+test("applying and clearing artwork replaces the app overview so Steam redraws immediately", async () => {
+  const c = artClient({ small: [400, 200] });
+  const notified = [];
+  c.w.collectionStore = { OnAppOverviewChange: (added) => notified.push(...added) };
+  c.w.SteamClient.Apps.SetShortcutIcon = () => {};
+  c.w.SteamClient.Apps.ClearCustomArtworkForApp = async () => {};
+  class Overview { constructor() { this.custom_images_found = 0; this.rt_custom_image_mtime = 0; } }
+  const initial = Object.assign(new Overview(), { appid: 12, custom_images_found: 1 << 0, rt_custom_image_mtime: Math.floor(Date.now() / 1000) + 10 });
+  c.apps.set(12, initial);
+
+  await c.applyArt(12, { images: [{ data: "small", ext: "png", assetType: 0 }], iconPath: "/tmp/12.png", icon: "bGluaw==" });
+  const afterApply = c.apps.get(12);
+  assert.notEqual(afterApply, initial);
+  assert.ok(afterApply instanceof Overview);
+  assert.equal(afterApply.icon_data, "bGluaw==");
+  assert.equal(afterApply.icon_data_format, "png");
+  assert.equal(afterApply.custom_images_found, 1 << 4);
+  assert.ok(afterApply.rt_custom_image_mtime > initial.rt_custom_image_mtime);
+  assert.equal(notified.at(-1), afterApply);
+
+  await c.setArt(12, "icon", null);
+  const afterClearIcon = c.apps.get(12);
+  assert.notEqual(afterClearIcon, afterApply);
+  assert.equal(afterClearIcon.icon_data, "");
+  assert.equal(afterClearIcon.icon_data_format, "");
+
+  await c.setArt(12, "grid", null);
+  const afterClearGrid = c.apps.get(12);
+  assert.notEqual(afterClearGrid, afterClearIcon);
+  assert.equal(afterClearGrid.custom_images_found, 0);
+  assert.equal(afterClearGrid.rt_custom_image_mtime, 0);
 });
 
 test("oversized logos that are already saved are shrunk, only for games added to Steam that still have them", async () => {

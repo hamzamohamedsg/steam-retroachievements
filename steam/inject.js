@@ -619,20 +619,44 @@
     }
     if (fitted) log("info", `${fitted} oversized ${fitted === 1 ? "logo" : "logos"} shrunk`);
   });
+  // Steam's overview objects aren't observable for artwork or icon fields: replacing the entry in `m_mapApps` is what makes the library redraw.
+  const updateOverview = (appid, changes) => {
+    const ov = appStore.GetAppOverviewByAppID(appid);
+    if (!ov) return null;
+    const next = ov.constructor ? new ov.constructor() : Object.create(null);
+    for (const k of Object.keys(ov)) next[k] = ov[k];
+    Object.assign(next, changes);
+    if (originalTimes.has(ov)) originalTimes.set(next, originalTimes.get(ov));
+    appStore.m_mapApps.set(appid, next);
+    if (typeof collectionStore !== "undefined") collectionStore?.OnAppOverviewChange?.([next], []);
+    return next;
+  };
   const applyArt = async (appid, art) => {
-    await Promise.all(art.images.map(async (i) => {
+    const applied = await Promise.all(art.images.map(async (i) => {
       const small = i.assetType === ART_TYPES.logo && await smallerLogo(`data:image/${i.ext === "jpg" ? "jpeg" : i.ext};base64,${i.data}`);
-      await SteamClient.Apps.SetCustomArtworkForApp(appid, small || i.data, small ? "png" : i.ext, i.assetType);
+      const ext = small ? "png" : i.ext;
+      await SteamClient.Apps.SetCustomArtworkForApp(appid, small || i.data, ext, i.assetType);
+      return { assetType: i.assetType, ext };
     }));
-    if (!art.iconPath) {
-      if (art.icon) throw new Error("Couldn't save the icon.");
-      return;
+    if (!art.iconPath && art.icon) throw new Error("Couldn't save the icon.");
+    const changes = {};
+    if (applied.length) {
+      const ov = appStore.GetAppOverviewByAppID(appid);
+      let found = ov?.custom_images_found ?? 0;
+      for (const { assetType, ext } of applied) {
+        found &= ~((1 << assetType) | (1 << (assetType + 4)));
+        found |= 1 << (assetType + (ext === "png" ? 4 : 0));
+      }
+      changes.custom_images_found = found;
+      changes.rt_custom_image_mtime = Math.max(Math.floor(Date.now() / 1000), (ov?.rt_custom_image_mtime || 0) + 1);
     }
-    SteamClient.Apps.SetShortcutIcon(appid, art.iconPath);
-    artwork.noIcon.delete(appid);
-    // Steam reads the file only when it starts: until then, show it from here.
-    const overview = appStore.GetAppOverviewByAppID(appid);
-    if (overview && art.icon) { overview.icon_data = art.icon; overview.icon_data_format = "png"; }
+    if (art.iconPath) {
+      SteamClient.Apps.SetShortcutIcon(appid, art.iconPath);
+      artwork.noIcon.delete(appid);
+      // Steam reads the file only when it starts: until then, show it from here.
+      if (art.icon) { changes.icon_data = art.icon; changes.icon_data_format = "png"; }
+    }
+    if (Object.keys(changes).length) updateOverview(appid, changes);
   };
   // One image of a game in Steam. `pick`: { url } from SteamGridDB, { data, ext } from a file, or null for none.
   const setArt = async (appid, kind, pick) => {
@@ -641,9 +665,18 @@
     else if (pick) await applyArt(appid, { images: [{ ...pick, assetType: ART_TYPES[kind] }] });
     else if (kind === "icon") {
       SteamClient.Apps.SetShortcutIcon(appid, "");
-      const overview = appStore.GetAppOverviewByAppID(appid);
-      if (overview) overview.icon_data = undefined;
-    } else await SteamClient.Apps.ClearCustomArtworkForApp(appid, ART_TYPES[kind]);
+      // Empty string, not undefined: Steam's GetIconURLForApp calls RequestIconDataForApp on undefined and brings the old icon back.
+      updateOverview(appid, { icon_data: "", icon_data_format: "" });
+    } else {
+      const assetType = ART_TYPES[kind];
+      await SteamClient.Apps.ClearCustomArtworkForApp(appid, assetType);
+      const ov = appStore.GetAppOverviewByAppID(appid);
+      if (ov) {
+        const found = (ov.custom_images_found ?? 0) & ~((1 << assetType) | (1 << (assetType + 4)));
+        const mtime = found ? Math.max(Math.floor(Date.now() / 1000), (ov.rt_custom_image_mtime || 0) + 1) : 0;
+        updateOverview(appid, { custom_images_found: found, rt_custom_image_mtime: mtime });
+      }
+    }
     markEmpty(appid, kind, !pick);
     markOwn(appid, kind, !!pick?.own);
   };
@@ -2986,7 +3019,7 @@
         saving = true;
         update();
         try {
-          if (it.appid) await setArt(it.appid, k, pick);
+          if (it.appid) { await setArt(it.appid, k, pick); it.steam = null; }
           const art = it.edit.art ??= {};
           if (reset && !it.appid) delete art[k]; else art[k] = pick;
           change(false);
