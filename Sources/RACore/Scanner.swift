@@ -324,21 +324,28 @@ public struct Scanner: Sendable {
         // Windows while enumerating PS2 CHDs. Walk names and distinguish directories
         // without reading the ROM contents.
         let manager = FileManager.default
+        let maxDepth = 12, maxVisited = 50_000
         var files: [URL] = []
-        var pending = [folder]
+        var pending: [(url: URL, depth: Int)] = [(folder, 0)]
+        var head = 0
         var visited = Set<String>()
-        while let dir = pending.popLast() {
+        var seenEntries = 0
+        while head < pending.count, seenEntries < maxVisited {
+            let (dir, depth) = pending[head]
+            head += 1
             let key = dir.resolvingSymlinksInPath().standardizedFileURL.path
             guard visited.insert(key).inserted,
                   let names = try? manager.contentsOfDirectory(atPath: dir.path) else { continue }
             // Disc and digital game trees contain many .bin files, none standalone ROMs. A disc's folder has more next to PS3_GAME.
             if names.contains("PARAM.SFO") && names.contains("USRDIR") || names.contains("PS3_GAME") || names.contains("PS3_DISC.SFB") { continue }
             for name in names where !name.hasPrefix(".") && name != "dev_hdd0" {
+                seenEntries += 1
+                if seenEntries > maxVisited { break }
                 let child = dir.appendingPathComponent(name)
                 var isDirectory: ObjCBool = false
                 guard manager.fileExists(atPath: child.path, isDirectory: &isDirectory) else { continue }
                 if isDirectory.boolValue {
-                    pending.append(child)
+                    if depth < maxDepth { pending.append((child, depth + 1)) }
                 } else {
                     files.append(child)
                 }

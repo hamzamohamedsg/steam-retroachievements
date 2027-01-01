@@ -73,7 +73,7 @@ public final class BridgeHandler: BridgeHandling {
     let hasher: any Fingerprinting
     /// The ROM folders the user added, as a JSON array of paths (older versions saved one plain path).
     let folderFile: URL?
-    private let settingsLock = NSLock()
+    let settingsLock = NSLock()
     let artwork: SteamGridDB
     let rpcs3: any HTTPTransport
     let logFile: URL?
@@ -605,6 +605,7 @@ public final class BridgeHandler: BridgeHandling {
                     var saved = savedEmulators()
                     saved[p.emulator] = path
                     try saveEmulators(saved)
+                    EmulatorLaunch.forget(p.emulator)
                     EmulatorLaunch.remember(p.emulator, at: path)
                 }
             } catch { return LocateEmulatorResult(path: nil, error: "Couldn't save the emulator location. Check the app's data folder.") }
@@ -617,6 +618,7 @@ public final class BridgeHandler: BridgeHandling {
             var saved = savedEmulators()
             saved.removeValue(forKey: emulator)
             try saveEmulators(saved)
+            EmulatorLaunch.forget(emulator)
         }
     }
 

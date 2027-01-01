@@ -18,18 +18,22 @@ extension BridgeHandler {
 
     func configureRecomp(_ selection: RecompSelection) async throws -> SignInResult {
         guard let file = recompFile else { return .init(error: "No settings directory.") }
-        var config = loadRecompSettings()
-        if let path = selection.directory {
-            if !path.isEmpty {
-                var dir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: path, isDirectory: &dir), dir.boolValue else {
-                    return .init(error: "Choose RecompLauncher’s data folder.")
+        let error: String? = try settingsLock.withLock {
+            var config = loadRecompSettings()
+            if let path = selection.directory {
+                if !path.isEmpty {
+                    var dir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: path, isDirectory: &dir), dir.boolValue else {
+                        return "Choose RecompLauncher’s data folder."
+                    }
                 }
+                config.directory = path.isEmpty ? nil : path
             }
-            config.directory = path.isEmpty ? nil : path
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(config).write(to: file, options: .atomic)
+            return nil
         }
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(config).write(to: file, options: .atomic)
+        if let error { return .init(error: error) }
         await recompMonitor.reset()
         return .init()
     }
@@ -38,9 +42,9 @@ extension BridgeHandler {
         loadRecompSettings().directory.map { URL(fileURLWithPath: $0) }
     }
 
-    private func recompMatch(_ shortcut: ShortcutInfo) -> RecompLauncher.Match? {
+    func recompMatch(exe: String, launchOptions: String) -> RecompLauncher.Match? {
         let custom = customRecompDirectory()
-        if let match = RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment) {
+        if let match = RecompLauncher.parse(exe: exe, launchOptions: launchOptions, home: home, env: environment) {
             if let custom, RecompLauncher.isFolder(custom) {
                 return RecompLauncher.Match(id: match.id, dataDirectory: custom, target: match.target)
             }
@@ -49,7 +53,11 @@ extension BridgeHandler {
         var dirs = [URL]()
         if let custom { dirs.append(custom) }
         if let def = RecompLauncher.defaultDataDirectory(home: home, env: environment) { dirs.append(def) }
-        return RecompLauncher.matchDirectExecutable(exe: shortcut.exe, in: dirs)
+        return RecompLauncher.matchDirectExecutable(exe: exe, in: dirs)
+    }
+
+    func recompMatch(_ shortcut: ShortcutInfo) -> RecompLauncher.Match? {
+        recompMatch(exe: shortcut.exe, launchOptions: shortcut.launchOptions)
     }
 
     func isRecomp(_ shortcut: ShortcutInfo) -> Bool {
@@ -132,7 +140,7 @@ extension BridgeHandler {
         var existing = [String: ShortcutLine]()
         var folderInSteam = [String: String]()  // by game id
         for line in shortcuts {
-            guard let match = RecompLauncher.parse(exe: line.exe, launchOptions: line.launchOptions, home: home, env: environment) else { continue }
+            guard let match = recompMatch(exe: line.exe, launchOptions: line.launchOptions) else { continue }
             let live = match.target.flatMap { RecompLauncher.targetExists($0, home: home, flatpakRoots: flatpakRoots) ? $0 : nil }
             record(match.dataDirectory, live)
             let folder = RecompLauncher.folderKey(match.dataDirectory), gameKey = folder + "\0" + match.id
@@ -208,7 +216,7 @@ extension BridgeHandler {
         var libraryByFolder = [String: [String: RecompLauncher.LibraryGame]]()
         var matched = [(appid: UInt32, folderKey: String, game: RecompLauncher.LibraryGame)]()
         for shortcut in shortcuts {
-            guard let match = RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment),
+            guard let match = recompMatch(shortcut),
                   RecompLauncher.isFolder(match.dataDirectory) else { continue }
             let key = RecompLauncher.folderKey(match.dataDirectory)
             if libraryByFolder[key] == nil {
@@ -241,7 +249,7 @@ extension BridgeHandler {
         var out = [ScanRow]()
         for line in shortcuts {
             guard let appid = line.appid, !shown.contains(appid),
-                  let match = RecompLauncher.parse(exe: line.exe, launchOptions: line.launchOptions, home: home, env: environment) else { continue }
+                  let match = recompMatch(exe: line.exe, launchOptions: line.launchOptions) else { continue }
             let provider = RecompAchievements(dataDirectory: match.dataDirectory, gameID: match.id, title: line.name ?? match.id)
             if settledFolders.insert(RecompLauncher.folderKey(match.dataDirectory)).inserted {
                 await provider.settled()
@@ -292,16 +300,9 @@ final class RecompLinks: @unchecked Sendable {
     func contains(_ url: String) -> Bool { lock.withLock { urls.contains(url) } }
 }
 
-/// The games whose pictures are being looked for or already searched in this session.
+/// Deduplicates concurrent picture searches for the same game; the disk cache handles negative-cache TTL.
 actor RecompPictureSearches {
     private var running = Set<String>()
-    private var finished = Set<String>()
-    func begin(_ gameID: String) -> Bool {
-        guard !finished.contains(gameID) else { return false }
-        return running.insert(gameID).inserted
-    }
-    func end(_ gameID: String) {
-        running.remove(gameID)
-        finished.insert(gameID)
-    }
+    func begin(_ gameID: String) -> Bool { running.insert(gameID).inserted }
+    func end(_ gameID: String) { running.remove(gameID) }
 }

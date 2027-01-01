@@ -209,20 +209,27 @@ final class DevToolsSocket: @unchecked Sendable {
                 continue  // binary: DevTools sends none
             }
         }
-        lock.lock()
-        if open { WinHttpCloseHandle(socket) }
-        open = false
-        lock.unlock()
+        closeSocket()
         WinHttpCloseHandle(connection)
         continuation.finish()
+    }
+
+    private func closeSocket() {
+        let shouldClose = lock.withLock {
+            guard open else { return false }
+            open = false
+            return true
+        }
+        if shouldClose { WinHttpCloseHandle(socket) }
     }
 
     func send(_ text: String, completion: @escaping @Sendable (Error?) -> Void) {
         sends.async { [self] in
             var bytes = Array(text.utf8)
             var error: Error? = SteamError.notConnected
-            lock.lock()
-            if open {
+            // Never hold `lock` across blocking WinHttpWebSocketSend so an emergency close can always close the handle.
+            let isOpen = lock.withLock { open }
+            if isOpen {
                 if let count = DWORD(exactly: bytes.count) {
                     let code = bytes.withUnsafeMutableBytes { WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, $0.baseAddress, count) }
                     error = code == 0 ? nil : WinHTTPError(call: "WinHttpWebSocketSend", code: code)
@@ -230,24 +237,19 @@ final class DevToolsSocket: @unchecked Sendable {
                     error = WinHTTPError(call: "WinHttpWebSocketSend", code: DWORD(ERROR_INVALID_PARAMETER))
                 }
             }
-            lock.unlock()
             completion(error)
         }
     }
 
     /// Asks Steam to close; the receive loop ends with its answer. A Steam that's stuck never answers,
-    /// so after a while the handle is closed under the receive, which then returns at once.
+    /// so after a while the handle is closed under the receive (and any hung send) on a separate queue.
     func close() {
         sends.async { [self] in
-            lock.lock()
-            if open { _ = WinHttpWebSocketShutdown(socket, USHORT(WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS.rawValue), nil, 0) }
-            lock.unlock()
+            guard lock.withLock({ open }) else { return }
+            _ = WinHttpWebSocketShutdown(socket, USHORT(WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS.rawValue), nil, 0)
         }
-        sends.asyncAfter(deadline: .now() + 10) { [self] in
-            lock.lock()
-            if open { WinHttpCloseHandle(socket) }
-            open = false
-            lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) { [self] in
+            closeSocket()
         }
     }
 }

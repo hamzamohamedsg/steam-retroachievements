@@ -28,6 +28,9 @@ jobs:
       - name: Test
         run: swift test
 
+      - name: Test Steam UI
+        run: node --test Tests/SteamUI/inject.test.mjs
+
       - name: Embed SteamGridDB key
         shell: bash
         env:

@@ -20,6 +20,9 @@ import WinSDK
     var updating = false
     @ObservationIgnored private var signInAttempt: Foundation.UUID?
     @ObservationIgnored private var welcomed = false
+    /// Prevents `quitting()` from deleting Steam's debug marker when a newly installed update stops this older copy.
+    private nonisolated static let updateHandoverLock = NSLock()
+    nonisolated(unsafe) private static var handingOverToUpdate = false
 
     @ObservationIgnored let marker: DebugMarker
     @ObservationIgnored let steam: SteamConnection
@@ -36,7 +39,7 @@ import WinSDK
         router = BridgeRouter(handler: BridgeHandler(
             services: { await AppModel.shared.services },
             actions: BridgeActions(
-                openURL: { url in await MainActor.run { AppModel.open(url) } },
+                openURL: { url in AppModel.open(url) },
                 log: { level, message in level == "error" ? Log.error("steam: \(message)") : Log.info("steam: \(message)") },
                 account: { await MainActor.run { (AppModel.shared.credentials?.username, LoginItem.isEnabled) } },
                 signIn: { username, apiKey in await AppModel.shared.signIn(username: username, apiKey: apiKey) },
@@ -47,8 +50,7 @@ import WinSDK
                 uninstall: { await AppModel.shared.uninstall() },
                 updateVersion: { await MainActor.run { AppModel.shared.update?.version } },
                 installUpdate: { await AppModel.shared.installUpdate() },
-                // Detached and off the main actor: xdg-open can hold on until the viewer closes.
-                openLog: { Task.detached { AppModel.open(AppPaths.log) } },
+                openLog: { AppModel.open(AppPaths.log) },
                 credentials: { await MainActor.run { AppModel.shared.credentials } },
                 steamState: { await MainActor.run { "\(AppModel.shared.steamState)" } },
                 chooseFolder: { await AppModel.chooseFolder() },
@@ -77,7 +79,7 @@ import WinSDK
         RunningCopy.takeOver()
         DesktopEntry.install()
         // The login service starts this copy from now on, so an update unpacked somewhere else takes over at the next login too.
-        if LoginItem.isEnabled, (try? String(contentsOf: LoginItem.unitFile, encoding: .utf8))?.contains(AppPaths.executable) != true {
+        if LoginItem.isEnabled, (try? String(contentsOf: LoginItem.unitFile, encoding: .utf8))?.contains(LoginItem.systemdQuoted(AppPaths.executable)) != true {
             _ = setOpenAtLogin(true)
         }
         let freshMarker = !marker.exists()
@@ -204,6 +206,7 @@ import WinSDK
     /// On the main actor, so the connection's poll can't put the marker back before the process ends.
     func quitting(closePort: Bool = false) {
         steam.stop()
+        if !closePort, Self.updateHandoverLock.withLock({ Self.handingOverToUpdate }) { return }
         guard closePort || !Self.keepDebugPort else { return }
         do { try marker.remove(); Log.info("removed Steam's debug switch") } catch { Log.error("debug switch: \(error)") }
     }
@@ -241,14 +244,12 @@ import WinSDK
             Log.error("debug switch: \(error)")
             left.append("Steam's debug switch, the file .cef-enable-remote-debugging in Steam's folder")
         }
-        do {
-            try Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app),
-                                deleteCredentials: {
-                                    do { try CredentialStore.delete() } catch { left.append("Saved sign-in") }
-                                }, disableLogin: { try? LoginItem.set(false) })
-        } catch {
-            Log.error("uninstall: \(error)")
-        }
+        // Drain and silence the async log writer before deleting data/log files so pending writes don't recreate them.
+        Log.disableAndDrain()
+        try? Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app),
+                             deleteCredentials: {
+                                 do { try CredentialStore.delete() } catch { left.append("Saved sign-in") }
+                             }, disableLogin: { try? LoginItem.set(false) })
         // Looked up rather than caught: macOS also throws for a login item that was never on.
         if LoginItem.isEnabled { left.append("Open at login") }
         #if os(Linux)
@@ -335,7 +336,12 @@ import WinSDK
         let executable = AppPaths.executable
         do {
             guard let layout = Updater.layout(executable: executable, app: AppPaths.app) else { throw UpdateFailure.notWritable }
-            try await Updater.install(layout: layout, check: AppModel.runs, relaunch: { AppModel.relaunch(layout, executable: executable) })
+            try await Updater.install(layout: layout, check: AppModel.runs, relaunch: {
+                Self.updateHandoverLock.withLock { Self.handingOverToUpdate = true }
+                let ok = AppModel.relaunch(layout, executable: executable)
+                if !ok { Self.updateHandoverLock.withLock { Self.handingOverToUpdate = false } }
+                return ok
+            })
             Log.info("updated to \(update.version)")
             #if os(macOS)
             // Linux's and Windows's new copies stop this one when they start; macOS has no such handover.
@@ -394,9 +400,14 @@ import WinSDK
         #if os(macOS)
         NSWorkspace.shared.open(url)
         #elseif os(Windows)
-        runProcess("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", url.absoluteString])
+        DispatchQueue.global(qos: .userInitiated).async {
+            runProcess("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", url.absoluteString])
+        }
         #else
-        runProcess("/usr/bin/env", ["xdg-open", url.absoluteString])
+        // Off the caller's actor: xdg-open can stay attached until the launched viewer/browser exits.
+        DispatchQueue.global(qos: .userInitiated).async {
+            runProcess("/usr/bin/env", ["xdg-open", url.absoluteString])
+        }
         #endif
     }
 

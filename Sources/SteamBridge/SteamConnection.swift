@@ -22,7 +22,7 @@ public struct CDPTarget: Decodable, Equatable, Sendable {
     /// A different process can answer Steam's port. Never follow its debugger address off this machine.
     var localSocket: URL? {
         guard let webSocketDebuggerUrl, let url = URL(string: webSocketDebuggerUrl),
-              url.scheme == "ws", url.host == "127.0.0.1" || url.host == "localhost" || url.host == "[::1]",
+              url.scheme == "ws", url.host == "127.0.0.1" || url.host == "localhost" || url.host == "::1" || url.host == "[::1]",
               url.port == SteamConnection.listURL.port, url.user == nil, url.password == nil,
               url.path.hasPrefix("/devtools/page/") else { return nil }
         return url
@@ -195,11 +195,18 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         probe = Task {
             defer { probe = nil }
             guard !Task.isCancelled else { return }
-            do { try marker.ensure() } catch where "\(error)" != lastMarkerError {
-                lastMarkerError = "\(error)"
-                onError?("Couldn't write Steam's debug switch: \(error)")
-            } catch {}
-            let (running, launched) = Self.steamProcess()
+            let marker = self.marker
+            let (markerError, running, launched, markerCreated) = await Task.detached(priority: .utility) { () -> (String?, Bool, Date?, Date?) in
+                var err: String?
+                do { try marker.ensure() } catch { err = "\(error)" }
+                let (running, launched) = Self.steamProcess()
+                return (err, running, launched, marker.createdAt)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let markerError, markerError != lastMarkerError {
+                lastMarkerError = markerError
+                onError?("Couldn't write Steam's debug switch: \(markerError)")
+            }
             steamSeen = running ? steamSeen ?? Date() : nil
             let fetched = await Self.fetchTargets()
             guard !Task.isCancelled else { return }
@@ -211,14 +218,23 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
                 lastPortError = "\(error)"
                 onError?("Steam's port check failed: \(error)")
             }
-            let next = Self.decide(steamRunning: running, steamLaunched: launched ?? steamSeen, markerCreated: marker.createdAt,
-                                   portAnswered: targets != nil && !taken, portTaken: taken, now: Date())
+            let answered = Self.portAnsweredBySteam(running: running, targets: targets, portTaken: taken)
+            let next = Self.decide(steamRunning: running, steamLaunched: launched ?? steamSeen, markerCreated: markerCreated,
+                                   portAnswered: answered, portTaken: taken, now: Date())
             state = next
             if next == .connecting, let target = targets.flatMap(Self.sharedJSContext(in:)),
                let ws = target.localSocket {
                 await connect(ws)
             }
         }
+    }
+
+    /// When Steam isn't detected as running (e.g. a sandboxed Flatpak), only trust port 8080 if it actually exposes a Steam target,
+    /// so an unrelated Chromium/Electron DevTools server doesn't leave the app stuck in `.connecting` while Steam is closed.
+    public nonisolated static func portAnsweredBySteam(running: Bool, targets: [CDPTarget]?, portTaken: Bool) -> Bool {
+        guard let targets, !portTaken else { return false }
+        if running { return true }
+        return sharedJSContext(in: targets) != nil || targets.contains(where: \.isSteamTarget)
     }
 
     /// Whether port 8080 is answered by something other than Steam.

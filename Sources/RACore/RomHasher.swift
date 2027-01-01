@@ -146,7 +146,7 @@ public struct RomHasher: Fingerprinting {
     // shortcut: hashes the first file in the zip; upgrade if multi-file zips show up
     static func firstZipEntry(_ path: String, limit: Int = archiveLimit) -> (String, Data)? {
         // Mapped, so only the first file's bytes are read; Foundation opens any Unicode path, which Windows' tar couldn't.
-        guard let zip = try? Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped) else { return nil }
+        guard let zip = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return nil }
         var name: UnsafeMutablePointer<CChar>?, bytes: UnsafeMutablePointer<UInt8>?, size = 0
         guard zip.withUnsafeBytes({ zip_first_file($0.baseAddress, $0.count, limit, &name, &bytes, &size) }) != 0, let name, let bytes else { return nil }
         defer { free(name) }

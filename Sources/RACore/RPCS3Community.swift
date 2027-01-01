@@ -98,7 +98,7 @@ extension BridgeHandler {
     func ps3Picture(_ p: PS3PictureParams) -> String? {
         guard (0...4).contains(p.index), let provider = ps3Provider(p.shortcut, detected: detectedRPCS3) else { return nil }
         func picture(_ url: URL) -> String? { PS3File.png(PS3File.read(url, limit: 8 << 20)) }
-        if p.index == 0 { return picture(provider.game.root.appendingPathComponent("PIC1.PNG")) }
+        if p.index == 0 { return picture(provider.game.background) }
         let folder = provider.library.directory.appendingPathComponent("screenshots/" + provider.game.serial)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         let newest = names.filter { ($0 as NSString).pathExtension.lowercased() == "png" }

@@ -22,8 +22,7 @@ extension BridgeHandler {
     struct RecompAboutParams: Decodable { var shortcut: ShortcutInfo; var fetch: Bool }
 
     func recompAbout(_ p: RecompAboutParams) async -> RecompAbout? {
-        guard let match = RecompLauncher.parse(exe: p.shortcut.exe, launchOptions: p.shortcut.launchOptions,
-                                               home: home, env: environment) else { return nil }
+        guard let match = recompMatch(p.shortcut) else { return nil }
         let about = await RecompProject.about(dataDirectory: match.dataDirectory, gameID: match.id,
                                               cache: cache, transport: rpcs3, fetch: p.fetch)
         recompLinks.add(about)
@@ -225,7 +224,7 @@ enum RecompProject {
               data.count <= responseLimit else { return nil }
         if status == 404 { return [] }
         guard status == 200 else { return nil }
-        return parseReleasesAtom(data)
+        return parseReleasesAtom(data, owner: owner, name: name)
     }
 
     private static func fetchPictures(owner: String, name: String, transport: any HTTPTransport) async -> [RecompAbout.Picture]? {
@@ -239,10 +238,8 @@ enum RecompProject {
 
     // MARK: - Atom releases parsing
 
-    private static func parseReleasesAtom(_ data: Data) -> [SavedUpdate]? {
-        guard data.count <= responseLimit,
-              !containsASCII(data, "<!doctype"),
-              !containsASCII(data, "<!entity") else { return nil }
+    private static func parseReleasesAtom(_ data: Data, owner: String, name: String) -> [SavedUpdate]? {
+        guard data.count <= responseLimit, !containsDTD(data) else { return nil }
         let parserDelegate = AtomParser()
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
@@ -250,7 +247,7 @@ enum RecompProject {
         guard parser.parse(), parser.parserError == nil, parserDelegate.sawFeed else { return nil }
 
         let updates = parserDelegate.entries.compactMap { raw -> SavedUpdate? in
-            guard let link = validateGitHubLink(raw.link),
+            guard let link = validateGitHubLink(raw.link, owner: owner, name: name),
                   let date = parseISO8601(raw.updated) else { return nil }
             let version = versionFromLink(link)
             let rawTitle = collapseWhitespace(raw.title)
@@ -341,11 +338,13 @@ enum RecompProject {
         }
     }
 
-    private static func validateGitHubLink(_ raw: String) -> URL? {
+    private static func validateGitHubLink(_ raw: String, owner: String, name: String) -> URL? {
         guard let components = URLComponents(string: raw),
-              let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let scheme = components.scheme?.lowercased(), scheme == "https",
               let host = components.host?.lowercased(), host == "github.com",
               components.user == nil, components.password == nil, components.port == nil,
+              !components.path.contains(".."),
+              components.path.lowercased().hasPrefix("/\(owner.lowercased())/\(name.lowercased())/"),
               let url = components.url else { return nil }
         return url
     }
@@ -884,6 +883,18 @@ enum RecompProject {
         guard index + t.count <= chars.count else { return false }
         for offset in t.indices where chars[index + offset].lowercased() != String(t[offset]) { return false }
         return true
+    }
+
+    /// Rejects DTD/entity declarations across UTF-8, UTF-16 (with or without BOM), and legacy single-byte encodings.
+    private static func containsDTD(_ data: Data) -> Bool {
+        for encoding: String.Encoding in [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian] {
+            if let text = String(data: data, encoding: encoding),
+               text.range(of: "<!doctype", options: .caseInsensitive) != nil
+                || text.range(of: "<!entity", options: .caseInsensitive) != nil {
+                return true
+            }
+        }
+        return containsASCII(data, "<!doctype") || containsASCII(data, "<!entity")
     }
 
     private static func containsASCII(_ data: Data, _ lowercaseNeedle: String) -> Bool {

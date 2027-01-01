@@ -70,7 +70,25 @@ static int is_macos_metadata_utf16(const uint16_t* name, size_t len) {
   return 0;
 }
 
+static int is_doc_markdown_utf16(const uint16_t* name, size_t leaf, size_t dot) {
+  static const char* const docs[] = {
+    "readme", "changelog", "changes", "license", "licence", "history", "notes", "credits", "info", "manual",
+    "contributing", "todo", "authors", NULL
+  };
+  size_t stem_len = dot - leaf;
+  if (stem_len == 0 || stem_len >= 16) return 0;
+  char stem[16];
+  for (size_t i = 0; i < stem_len; i++) {
+    if (name[leaf + i] > 127) return 0;
+    stem[i] = (char)tolower((unsigned char)name[leaf + i]);
+  }
+  stem[stem_len] = '\0';
+  for (int i = 0; docs[i]; i++) if (strcmp(stem, docs[i]) == 0) return 1;
+  return 0;
+}
+
 static int ext_priority_utf16(const uint16_t* name, size_t len) {
+  if (len == 0) return 1;
   size_t leaf = 0;
   for (size_t i = 0; i < len; i++) if (name[i] == '/' || name[i] == '\\') leaf = i + 1;
   size_t dot = len;
@@ -83,8 +101,10 @@ static int ext_priority_utf16(const uint16_t* name, size_t len) {
     ext[ext_len++] = (char)tolower((unsigned char)name[i]);
   }
   ext[ext_len] = '\0';
+  /* .md is both Markdown (README.md) and Mega Drive ROMs; only doc-named .md files count as junk. */
+  if (strcmp(ext, "md") == 0 && is_doc_markdown_utf16(name, leaf, dot)) return 0;
   static const char* const junk[] = {
-    "txt", "nfo", "md", "pdf", "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg",
+    "txt", "nfo", "pdf", "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg",
     "xml", "json", "html", "htm", "url", "ini", "cfg", "log", "sfv", "md5", "sha1",
     "ips", "bps", "ups", "xdelta", "sav", "srm", "cht", "cue", "m3u", "gdi", NULL
   };

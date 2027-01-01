@@ -35,6 +35,10 @@ jobs:
         shell: pwsh
         run: swift test
 
+      - name: Test Steam UI
+        shell: pwsh
+        run: node --test Tests/SteamUI/inject.test.mjs
+
       - name: Embed SteamGridDB key
         shell: bash
         env:

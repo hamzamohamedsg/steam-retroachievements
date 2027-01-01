@@ -3,7 +3,7 @@ import Testing
 @testable import RACore
 
 private func reply(_ tag: String, status: Int = 200) -> FakeTransport {
-    FakeTransport { _ in (Data(#"{"tag_name":"\#(tag)","html_url":"https://github.com/o/r/releases/tag/\#(tag)"}"#.utf8), status) }
+    FakeTransport { _ in (Data(#"{"tag_name":"\#(tag)","html_url":"https://github.com/hamzamohamedsg/steam-retroachievements/releases/tag/\#(tag)"}"#.utf8), status) }
 }
 
 @Test func comparesVersionsNumerically() {
@@ -17,7 +17,7 @@ private func reply(_ tag: String, status: Int = 200) -> FakeTransport {
 @Test func reportsOnlyNewerReleases() async {
     let newer = await UpdateChecker.newerRelease(current: "0.1.4", transport: reply("v0.2.0"))
     #expect(newer?.version == "0.2.0")
-    #expect(newer?.page.absoluteString == "https://github.com/o/r/releases/tag/v0.2.0")
+    #expect(newer?.page.absoluteString == "https://github.com/hamzamohamedsg/steam-retroachievements/releases/tag/v0.2.0")
     #expect(await UpdateChecker.newerRelease(current: "0.1.4", transport: reply("v0.1.4")) == nil)
     #expect(await UpdateChecker.newerRelease(current: "0.1.4", transport: reply("v0.2.0", status: 403)) == nil)
 }
@@ -35,4 +35,6 @@ private func reply(_ tag: String, status: Int = 200) -> FakeTransport {
     }
     let foreign = FakeTransport { _ in (Data(#"{"tag_name":"v2.0","html_url":"https://elsewhere.test/releases"}"#.utf8), 200) }
     #expect(await UpdateChecker.newerRelease(current: "1.0", transport: foreign) == nil)
+    let otherRepo = FakeTransport { _ in (Data(#"{"tag_name":"v2.0","html_url":"https://github.com/other/repo/releases/tag/v2.0"}"#.utf8), 200) }
+    #expect(await UpdateChecker.newerRelease(current: "1.0", transport: otherRepo) == nil)
 }

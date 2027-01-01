@@ -179,3 +179,22 @@ func markerRemovalContinuesPastFailures() throws {
     // The Run key's value is the exe path in quotes; a folder ending in a backslash keeps it; an empty argument survives.
     #expect(windowsCommandLine([#""C:\Program Files\SRA\a.exe""#, #"C:\My Games\"#, ""]) == #""\"C:\Program Files\SRA\a.exe\"" "C:\My Games\\" """#)
 }
+
+@Test func acceptsIPv6LoopbackSocket() {
+    let ipv6 = CDPTarget(id: "v6", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: "ws://[::1]:8080/devtools/page/v6")
+    #expect(SteamConnection.sharedJSContext(in: [ipv6])?.id == "v6")
+    #expect(ipv6.localSocket?.absoluteString == "ws://[::1]:8080/devtools/page/v6")
+    let wrongPort = CDPTarget(id: "bad", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: "ws://[::1]:9222/devtools/page/bad")
+    #expect(wrongPort.localSocket == nil)
+}
+
+@Test func portAnsweredBySteamRejectsForeignDevToolsWhenSteamIsStopped() {
+    let foreign = [CDPTarget(id: "1", title: "My Electron App", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/1", url: "http://localhost:3000")]
+    let steamLogin = [CDPTarget(id: "2", title: "Sign in to Steam", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/2", url: "https://steamloopback.host/login")]
+    let shared = [CDPTarget(id: "3", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/3")]
+    #expect(!SteamConnection.portAnsweredBySteam(running: false, targets: foreign, portTaken: false))
+    #expect(SteamConnection.portAnsweredBySteam(running: false, targets: steamLogin, portTaken: false))
+    #expect(SteamConnection.portAnsweredBySteam(running: false, targets: shared, portTaken: false))
+    #expect(SteamConnection.portAnsweredBySteam(running: true, targets: foreign, portTaken: false))
+    #expect(!SteamConnection.portAnsweredBySteam(running: true, targets: foreign, portTaken: true))
+}

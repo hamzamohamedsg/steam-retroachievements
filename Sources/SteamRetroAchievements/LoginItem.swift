@@ -42,7 +42,7 @@ enum LoginItem {
 
     static var isEnabled: Bool { runProcess("/usr/bin/env", ["systemctl", "--user", "is-enabled", "--quiet", unit]).status == 0 }
 
-    private static func systemdQuoted(_ path: String) -> String {
+    static func systemdQuoted(_ path: String) -> String {
         path.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "%", with: "%%")

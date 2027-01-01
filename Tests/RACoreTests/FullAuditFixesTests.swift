@@ -300,13 +300,14 @@ struct FullAuditFixesTests {
     // MARK: - SteamShortcuts VDF & BridgeRouter & Playtimes 429
 
     @Test func steamShortcutsSkipsColorAndUInt64VdfFields() {
-        // Minimal binary VDF with type 5 (4-byte color) and type 10 (8-byte uint64) before "icon".
+        // Minimal binary VDF with type 5 (UTF-16LE wstring), type 6 (4-byte color), and type 10 (8-byte uint64) before "icon".
         var d = Data()
         func str(_ s: String) { d.append(contentsOf: s.utf8); d.append(0) }
         d.append(0); str("shortcuts")
         d.append(0); str("0")
         d.append(2); str("appid"); d.append(contentsOf: [0x2A, 0x00, 0x00, 0x00])
-        d.append(5); str("color"); d.append(contentsOf: [1, 2, 3, 4])
+        d.append(5); str("wide"); d.append(contentsOf: [0x41, 0x00, 0x42, 0x00, 0x00, 0x00])
+        d.append(6); str("color"); d.append(contentsOf: [1, 2, 3, 4])
         d.append(10); str("extra64"); d.append(contentsOf: [1, 2, 3, 4, 5, 6, 7, 8])
         d.append(1); str("icon"); str("/icons/a.png")
         d.append(8); d.append(8)

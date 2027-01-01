@@ -1391,8 +1391,12 @@
       el(doc, "span", { class: "sra-muted" }, `${num(pr.value)} / ${num(pr.target)}`));
   };
   const achievementURL = (r) => r.localID ? null : `https://retroachievements.org/achievement/${r.id}`;
+  const isHTTPS = (url) => typeof url === "string" && /^https:\/\//i.test(url);
   // Big Picture (and the Deck's Game Mode) gets Steam's own browser: a desktop browser opened by the app wouldn't show there.
-  const openRA = safe((url) => current?.bpm ? SteamClient.URL.ExecuteSteamURL(`steam://openurl/${url}`) : call("openURL", { url }));
+  const openRA = safe((url) => {
+    if (!isHTTPS(url)) return;
+    return current?.bpm ? SteamClient.URL.ExecuteSteamURL(`steam://openurl/${url}`) : call("openURL", { url });
+  });
 
   // The game's own set, then its subsets. Only the game's own counts toward its totals and its trophy: that alone is 100%.
   // Whether two answers show the same. A PS3 game's are compared without the pictures, which the quick answer (`bare`) doesn't have.
@@ -1460,7 +1464,11 @@
       const add = (under, element, props) => {
         const node = under.Tree.CreateNode(under, undefined);
         node.SetProperties(props);
-        cleanups.push(under.Tree.RegisterNavigationItem(node, element));
+        const raw = under.Tree.RegisterNavigationItem(node, element);
+        let removed = false;
+        const unregister = () => { if (!removed) { removed = true; raw?.(); } };
+        cleanups.push(unregister);
+        element.sraUnregister = unregister;
         return node;
       };
       return [...root.querySelectorAll(".sra-carousel, .sra-column, .sra-mosaic")].flatMap((group) => {
@@ -2052,11 +2060,22 @@
         const node = url ? Object.assign(card("sra-wide", () => openRA(url), key, site, body), { sraActions: { [BTN.OK]: okHint(url) } })
           : Object.assign(card("sra-wide sra-still", () => {}, key, site, body), { sraActions: { [BTN.OK]: null } });
         if (!url) node.setAttribute("role", "img");
+        const drop = () => {
+          const parent = node.parentElement ?? node.parentNode;
+          if (!node.isConnected && !parent) return;
+          const focused = doc.activeElement === node;
+          const siblings = [...(parent?.querySelectorAll(".sra-item") ?? [])];
+          const idx = siblings.indexOf(node);
+          const next = siblings[idx + 1] ?? siblings[idx - 1];
+          node.sraUnregister?.();
+          node.remove();
+          if (focused && next) takeFocus(next.sraNode);
+        };
         for (const img of body.querySelectorAll("img")) {
-          img.addEventListener("error", () => node.remove());
+          img.addEventListener("error", drop);
           if (checkSize) img.addEventListener("load", (e) => {
             const { naturalWidth: w, naturalHeight: h } = e.target;
-            if (w < 400 || (h > 0 && w / h > 3)) node.remove();
+            if (w < 400 || (h > 0 && w / h > 3)) drop();
           });
         }
         return node;
@@ -2291,7 +2310,7 @@
   // summary, and under it the focused board's standings: your score, the place above yours, the top three and your neighbours.
   const stripData = new Map();  // appid → { sets } once loaded, {} while loading, { retry } after a failure: when to ask again
   const strip = { node: null, cleanups: [], appid: null };
-  const steamBrowser = (url) => SteamClient.URL.ExecuteSteamURL(`steam://openurl/${url}`);
+  const steamBrowser = (url) => { if (isHTTPS(url)) SteamClient.URL.ExecuteSteamURL(`steam://openurl/${url}`); };
   const removeStrip = () => {
     strip.cleanups.reverse().forEach((fn) => { try { fn(); } catch (_) {} });
     strip.cleanups = [];
@@ -3185,18 +3204,23 @@
     refreshCSS();
   };
   // RPCS3, its folder or its user is another one now, or a trophy-style switch flipped: refresh that provider's data.
-  let ps3Setup = 0;  // which one an answer is about
+  let ps3Setup = 0, recompSetup = 0;  // which one an answer is about
   const ps3Changed = async (which = "rpcs3") => {
     const rpcs3 = which === "rpcs3", match = rpcs3 ? isPS3 : isRecomp;
-    if (rpcs3) ps3Setup++;
+    if (rpcs3) ps3Setup++; else recompSetup++;
     for (const [id, v] of [...seeded]) if (match(v.payload)) feedSteam(id, null);
     if (rpcs3) {
       for (const [id, session] of sessions) if (session.ps3) sessions.delete(id);
       for (const id of ps3Games) forgetProgress(id);
       ps3Games.clear();
+    } else {
+      for (const [id, session] of sessions) if (session.local && !session.ps3 && !session.community) sessions.delete(id);
+      for (const id of recompGames) { forgetProgress(id); removePlaytime(id); }
+      recompGames.clear();
+      savePlaytimes();
     }
     for (const [id, page] of [...pages]) if (!page.payload || match(page.payload)) pages.delete(id);
-    if (current && (!current.payload || match(current.payload))) { removePanel(); startOver(rpcs3 ? { ps3: null } : {}); }  // one that's still loading could be theirs
+    if (current && (!current.payload || match(current.payload))) { removePanel(); startOver(rpcs3 ? { ps3: null } : { recomp: null }); }  // one that's still loading could be theirs
     refreshCSS();
     if (rpcs3) loadTrophyIcons().catch((e) => log("error", `trophy icons: ${e?.message ?? e}`));
     await syncLocal(await listShortcuts());
@@ -4126,6 +4150,10 @@
         if (isPS3Game(it)) {
           ps3Games.delete(appid);
           for (const [kind] of ART_KINDS) markOwn(appid, kind, false);
+        } else {
+          recompGames.delete(appid);
+          removePlaytime(appid);
+          savePlaytimes();
         }
       }
       st.added = st.added.filter((s) => s.appid !== appid);
@@ -4448,13 +4476,14 @@
   // A failed sync (RA or the app not answering) changes nothing and tries again in a minute; so do the games RA failed to answer for.
   let playtimeRetry = null;
   const retryPlaytimes = () => { clearTimeout(playtimeRetry); playtimeRetry = setTimeout(() => syncPlaytimes(), 60000); };
-  const ps3Games = new Set();
+  const ps3Games = new Set(), recompGames = new Set();
   const syncLocal = safe(async (shortcuts) => {
-    const setup = ps3Setup;
+    const pSetup = ps3Setup, rSetup = recompSetup;
     for (const r of await call("localProgress", { shortcuts }, 180000)) {
-      if (disposed || (r.provider === "rpcs3" && setup !== ps3Setup)) continue;
+      if (disposed || (r.provider === "rpcs3" && pSetup !== ps3Setup) || (r.provider === "recomp" && rSetup !== recompSetup)) continue;
       const ps3 = r.provider === "rpcs3";
       if (ps3) ps3Games.add(r.appid);
+      else if (r.provider === "recomp") recompGames.add(r.appid);
       const isTrophy = (ps3 && !steamStyle) || (r.provider === "recomp" && recompTrophies && !!r.trophies);
       if (r.total) setProgress(r.appid, { ...r, ps3: isTrophy, local: true }); else forgetProgress(r.appid);
       if (r.lastPlayed) {

@@ -124,12 +124,17 @@ public actor Matcher {
             if store.record(romPath: rom) != record { return try await resolve(s, refreshLists: refreshLists) }
             // Re-check hash lookup for automatic name-only matches whose ROM hash RA may have since added.
             if !record.manual, verified == .unrecognizedHash, state.hasAnyHash {
-                for candidate in state.consoles {
-                    guard let hash = state.hash(for: candidate) else { continue }
+                let own = launch.emulator == .retroarch ? (launch.coreFile.map { Consoles.forCore(file: $0).map(\.id) } ?? []) : launch.emulator.consoles
+                let hasOtherCandidates = own.isEmpty || own.contains { $0 != console }
+                let lookupState = (state.consoles == [console] && hasOtherCandidates)
+                    ? romState(rom, launch, preferred: nil, bypassCache: true)
+                    : state
+                for candidate in lookupState.consoles {
+                    guard let hash = lookupState.hash(for: candidate) else { continue }
                     let games = try await catalog(candidate, refresh: refreshLists)
                     if store.record(romPath: rom) != record { return try await resolve(s, refreshLists: refreshLists) }
                     if let i = games.byHash[hash], let matchedId = games.baseID(games.list[i].id) {
-                        try? save(rom, matchedId, candidate, manual: false, state)
+                        try? save(rom, matchedId, candidate, manual: false, lookupState)
                         return .matched(gameId: matchedId, consoleId: candidate, verification: .verified)
                     }
                 }
@@ -196,13 +201,13 @@ public actor Matcher {
     }
 
     /// Hash, base verification and candidate consoles; the stored hash is reused while the file is unchanged.
-    private func romState(_ rom: String, _ launch: EmulatorLaunch, preferred: Int?) -> RomState {
+    private func romState(_ rom: String, _ launch: EmulatorLaunch, preferred: Int?, bypassCache: Bool = false) -> RomState {
         let target = RomHasher.followPlaylist(rom)
         let meta = LocalFile.metadata(target)
         let size = meta.map { Int64(bitPattern: $0.size) } ?? 0
         let modified = meta?.modified.timeIntervalSince1970 ?? 0
         // Unchanged file with a stored fingerprint: skip hashing, disc images are slow to read.
-        if let r = store.record(romPath: rom), preferred == nil || preferred == r.consoleId,
+        if !bypassCache, let r = store.record(romPath: rom), preferred == nil || preferred == r.consoleId,
            r.size == size, r.modified == modified, meta != nil, let h = r.hash {
             return RomState(hash: h, base: .unrecognizedHash, consoles: [r.consoleId], size: size, modified: modified, hashesByConsole: [r.consoleId: h])
         }

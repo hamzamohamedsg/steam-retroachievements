@@ -9,6 +9,7 @@ public enum UpdateChecker {
     public static func newerRelease(current: String = currentVersion, transport: HTTPTransport = URLSessionTransport()) async -> (version: String, page: URL)? {
         guard let release = await latest(transport: transport),
               let page = URL(string: release.html_url), page.host == "github.com", Updater.isAllowedDownload(page),
+              page.path.hasPrefix("/hamzamohamedsg/steam-retroachievements/"),
               isNewer(release.tag_name, than: current) else { return nil }
         return (release.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV")), page)
     }

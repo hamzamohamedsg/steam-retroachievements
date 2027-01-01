@@ -328,7 +328,7 @@ enum RecompLauncher {
                 dirs.append(URL(fileURLWithPath: base).appendingPathComponent("RecompLauncher"))
             }
         }
-        if let path = env["PATH"] {
+        if let path = env["Path"] ?? env["PATH"] ?? env.first(where: { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })?.value {
             for entry in path.split(separator: ";").map(String.init) where !entry.isEmpty {
                 dirs.append(URL(fileURLWithPath: entry))
             }

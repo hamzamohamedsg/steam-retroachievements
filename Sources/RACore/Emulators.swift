@@ -380,6 +380,11 @@ public struct EmulatorLaunch: Equatable, Sendable {
         locatedLock.withLock { located[locatedKey(path)] = emulator }
     }
 
+    /// Drops previously located paths for `emulator` so forgotten or replaced paths stop matching.
+    static func forget(_ emulator: Emulator) {
+        locatedLock.withLock { located = located.filter { $0.value != emulator } }
+    }
+
     /// Unified name matcher shared with on-disk emulator detection, plus the programs the user located.
     static func match(_ path: String) -> Emulator? {
         EmulatorFinder.match(path) ?? locatedLock.withLock { located[locatedKey(path)] }

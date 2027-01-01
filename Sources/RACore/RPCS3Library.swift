@@ -27,7 +27,7 @@ struct RPCS3Game: Sendable {
     /// The title in English, where the game's files have one.
     var english: String? = nil
     var key: String { "rpcs3:" + serial }
-    var background: URL { root.appendingPathComponent("PIC1.PNG") }
+    var background: URL { PS3File.child(root, named: "PIC1.PNG") }
 
     var region: String? {
         guard serial.hasPrefix("B") || serial.hasPrefix("NP") else { return nil }

@@ -15,24 +15,28 @@ extension BridgeHandler {
 
     func configurePS3(_ selection: PS3Selection) async throws -> SignInResult {
         guard let file = ps3File else { return .init(error: "No settings directory.") }
-        var config = RPCS3Settings.load(file)
-        if let path = selection.directory {
-            if !path.isEmpty {
-                var dir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: path, isDirectory: &dir), dir.boolValue else {
-                    return .init(error: "Choose the folder containing dev_hdd0 or config.")
+        let error: String? = try settingsLock.withLock {
+            var config = RPCS3Settings.load(file)
+            if let path = selection.directory {
+                if !path.isEmpty {
+                    var dir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: path, isDirectory: &dir), dir.boolValue else {
+                        return "Choose the folder containing dev_hdd0 or config."
+                    }
                 }
+                config.directory = path.isEmpty ? nil : path
+                config.profile = nil
             }
-            config.directory = path.isEmpty ? nil : path
-            config.profile = nil
+            if let id = selection.profile {
+                guard id.isEmpty || RPCS3Library.validProfile(id) else { return "Invalid RPCS3 profile." }
+                config.profile = id.isEmpty ? nil : id
+            }
+            if let on = selection.consoleIcons { config.consoleIcons = on }
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(config).write(to: file, options: .atomic)
+            return nil
         }
-        if let id = selection.profile {
-            guard id.isEmpty || RPCS3Library.validProfile(id) else { return .init(error: "Invalid RPCS3 profile.") }
-            config.profile = id.isEmpty ? nil : id
-        }
-        if let on = selection.consoleIcons { config.consoleIcons = on }
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(config).write(to: file, options: .atomic)
+        if let error { return .init(error: error) }
         if selection.directory != nil || selection.profile != nil { await monitor.reset() }
         return .init()
     }
@@ -117,7 +121,7 @@ extension BridgeHandler {
     /// A game's own icon or background, as the scan named it. Rows ask when they come into view: a whole library's icons don't fit in one reply.
     func ps3Icon(_ path: String) -> String? {
         let url = URL(fileURLWithPath: path)
-        guard url.lastPathComponent.range(of: #"^(ICON0(_[0-9]{2})?|PIC1)\.PNG$"#, options: .regularExpression) != nil else { return nil }
+        guard url.lastPathComponent.range(of: #"^(ICON0(_[0-9]{2})?|PIC1)\.PNG$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         return PS3File.png(PS3File.read(url, limit: 8 << 20))
     }
 }

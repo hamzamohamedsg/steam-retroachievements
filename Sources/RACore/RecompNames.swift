@@ -415,20 +415,38 @@ enum RecompNames {
     private final class FetchState: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<[String: String?], Never>?
+        private let jobs: [(key: String, owner: String, name: String)]
+        private var nextIndex = 0
+        private var active = 0
+        private var stopped = false
         private var results = [String: String?]()
-        private var remaining: Int
         private var finished = false
 
-        init(total: Int, continuation: CheckedContinuation<[String: String?], Never>) {
-            self.remaining = total
+        init(jobs: [(key: String, owner: String, name: String)], continuation: CheckedContinuation<[String: String?], Never>) {
+            self.jobs = jobs
             self.continuation = continuation
         }
 
-        func record(key: String, value: String??) -> Bool {
+        func nextJob() -> (key: String, owner: String, name: String)? {
+            lock.withLock {
+                guard !stopped, nextIndex < jobs.count else { return nil }
+                let job = jobs[nextIndex]
+                nextIndex += 1
+                active += 1
+                return job
+            }
+        }
+
+        func markRateLimited() {
+            lock.withLock { stopped = true }
+        }
+
+        func finishJob(key: String, value: String??) -> Bool {
             let resumeWith: ([String: String?], CheckedContinuation<[String: String?], Never>)? = lock.withLock {
                 if let value { results[key] = value }
-                remaining -= 1
-                guard !finished, remaining == 0, let cont = continuation else { return nil }
+                active -= 1
+                let done = stopped || nextIndex >= jobs.count
+                guard !finished, done, active == 0, let cont = continuation else { return nil }
                 finished = true
                 continuation = nil
                 return (results, cont)
@@ -440,8 +458,23 @@ enum RecompNames {
             return false
         }
 
-        func timeout() {
+        func finishIfIdle() -> Bool {
+            let resumeWith: ([String: String?], CheckedContinuation<[String: String?], Never>)? = lock.withLock {
+                guard !finished, active == 0, (stopped || nextIndex >= jobs.count), let cont = continuation else { return nil }
+                finished = true
+                continuation = nil
+                return (results, cont)
+            }
+            if let (out, cont) = resumeWith {
+                cont.resume(returning: out)
+                return true
+            }
+            return false
+        }
+
+        func stopAndResume() {
             let pending: ([String: String?], CheckedContinuation<[String: String?], Never>)? = lock.withLock {
+                stopped = true
                 guard !finished, let cont = continuation else { return nil }
                 finished = true
                 continuation = nil
@@ -451,39 +484,87 @@ enum RecompNames {
         }
     }
 
+    private final class StateBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var state: FetchState?
+        private var timer: Task<Void, Never>?
+        private var cancelled = false
+
+        func attach(state: FetchState, timer: Task<Void, Never>) -> Bool {
+            lock.withLock {
+                self.state = state
+                self.timer = timer
+                return cancelled
+            }
+        }
+
+        func cancel() {
+            let (s, t): (FetchState?, Task<Void, Never>?) = lock.withLock {
+                cancelled = true
+                return (state, timer)
+            }
+            t?.cancel()
+            s?.stopAndResume()
+        }
+    }
+
+    private static let maxConcurrentFetches = 4
+
     private static func fetchDescriptions(_ repos: [String: (owner: String, name: String)],
                                           cache: DiskCache?,
                                           transport: any HTTPTransport,
                                           timeout: TimeInterval,
                                           now: @escaping @Sendable () -> Date) async -> [String: String?] {
+        let jobs = repos.keys.sorted().map { key -> (key: String, owner: String, name: String) in
+            let r = repos[key]!
+            return (key, r.owner, r.name)
+        }
+        guard !jobs.isEmpty else { return [:] }
         let nanos = max(1, UInt64(timeout * 1_000_000_000))
-        return await withCheckedContinuation { continuation in
-            let state = FetchState(total: repos.count, continuation: continuation)
-            let timer = Task {
-                try? await Task.sleep(nanoseconds: nanos)
-                guard !Task.isCancelled else { return }
-                state.timeout()
-            }
-            for (key, repo) in repos {
-                Task {
-                    guard let url = URL(string: "https://api.github.com/repos/\(repo.owner)/\(repo.name)") else {
-                        if state.record(key: key, value: nil) { timer.cancel() }
-                        return
+        let workers = min(maxConcurrentFetches, jobs.count)
+        let box = StateBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let state = FetchState(jobs: jobs, continuation: continuation)
+                let timer = Task {
+                    try? await Task.sleep(nanoseconds: nanos)
+                    guard !Task.isCancelled else { return }
+                    state.stopAndResume()
+                }
+                if box.attach(state: state, timer: timer) {
+                    timer.cancel()
+                    state.stopAndResume()
+                    return
+                }
+                for _ in 0..<workers {
+                    Task {
+                        while let job = state.nextJob() {
+                            guard let url = URL(string: "https://api.github.com/repos/\(job.owner)/\(job.name)") else {
+                                if state.finishJob(key: job.key, value: nil) { timer.cancel() }
+                                continue
+                            }
+                            let answer = try? await transport.get(url)
+                            if let status = answer?.1, status == 403 || status == 429 {
+                                cache?.put(limitKey, true, savedAt: now())
+                                state.markRateLimited()
+                            }
+                            // A project that's gone (404) has no description either.
+                            guard let (data, status) = answer, status == 200 || status == 404,
+                                  let decoded = status == 404 ? RepoResponse() : try? JSONDecoder().decode(RepoResponse.self, from: data) else {
+                                if state.finishJob(key: job.key, value: nil) { timer.cancel() }
+                                continue
+                            }
+                            let clean = nonEmpty(decoded.description)
+                            // Also when it's too late for this call: the next one has it.
+                            cache?.put(job.key, CachedDescription(description: clean), savedAt: now())
+                            if state.finishJob(key: job.key, value: .some(clean)) { timer.cancel() }
+                        }
+                        if state.finishIfIdle() { timer.cancel() }
                     }
-                    let answer = try? await transport.get(url)
-                    if let status = answer?.1, status == 403 || status == 429 { cache?.put(limitKey, true, savedAt: now()) }
-                    // A project that's gone (404) has no description either.
-                    guard let (data, status) = answer, status == 200 || status == 404,
-                          let decoded = status == 404 ? RepoResponse() : try? JSONDecoder().decode(RepoResponse.self, from: data) else {
-                        if state.record(key: key, value: nil) { timer.cancel() }
-                        return
-                    }
-                    let clean = nonEmpty(decoded.description)
-                    // Also when it's too late for this call: the next one has it.
-                    cache?.put(key, CachedDescription(description: clean), savedAt: now())
-                    if state.record(key: key, value: .some(clean)) { timer.cancel() }
                 }
             }
+        } onCancel: {
+            box.cancel()
         }
     }
 }

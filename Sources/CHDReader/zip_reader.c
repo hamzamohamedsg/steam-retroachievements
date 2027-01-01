@@ -10,6 +10,20 @@
 
 #include "../../Vendor/libchdr/deps/miniz-3.1.2/miniz.h"
 
+static int is_doc_markdown_ascii(const char* name, const char* dot) {
+  static const char* const docs[] = {
+    "readme", "changelog", "changes", "license", "licence", "history", "notes", "credits", "info", "manual",
+    "contributing", "todo", "authors", NULL
+  };
+  size_t stem_len = (size_t)(dot - name);
+  if (stem_len == 0 || stem_len >= 16) return 0;
+  char stem[16];
+  for (size_t i = 0; i < stem_len; i++) stem[i] = (char)tolower((unsigned char)name[i]);
+  stem[stem_len] = '\0';
+  for (int i = 0; docs[i]; i++) if (strcmp(stem, docs[i]) == 0) return 1;
+  return 0;
+}
+
 static int ext_priority_ascii(const char* name) {
   const char* dot = strrchr(name, '.');
   if (!dot || dot[1] == '\0') return 1;
@@ -20,8 +34,10 @@ static int ext_priority_ascii(const char* name) {
     ext[len++] = (char)tolower((unsigned char)*p);
   }
   ext[len] = '\0';
+  /* .md is both Markdown (README.md) and Mega Drive ROMs; only doc-named .md files count as junk. */
+  if (strcmp(ext, "md") == 0 && is_doc_markdown_ascii(name, dot)) return 0;
   static const char* const junk[] = {
-    "txt", "nfo", "md", "pdf", "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg",
+    "txt", "nfo", "pdf", "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg",
     "xml", "json", "html", "htm", "url", "ini", "cfg", "log", "sfv", "md5", "sha1",
     "ips", "bps", "ups", "xdelta", "sav", "srm", "cht", "cue", "m3u", "gdi", NULL
   };
@@ -48,7 +64,7 @@ int zip_first_file(const void* zip, size_t zip_size, size_t limit, char** name, 
   char best_name[512];
 
   memset(&archive, 0, sizeof(archive));
-  if (!zip || !mz_zip_reader_init_mem(&archive, zip, zip_size, 0)) return 0;
+  if (!zip || !name || !data || !size || !mz_zip_reader_init_mem(&archive, zip, zip_size, 0)) return 0;
 
   /* Pick the best ROM entry across headers first so readme/cover/patch files never shadow the ROM. */
   for (index = 0; index < mz_zip_reader_get_num_files(&archive); index++) {

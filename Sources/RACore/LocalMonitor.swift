@@ -47,6 +47,22 @@ enum LocalFile {
         saved.values.contains { $0.map { abs($0.timeIntervalSinceNow) < 1 } ?? false }
     }
 
+    /// Classifies Win32 file attributes, treating only symlink/mount-point reparse points as symbolic links
+    /// so cloud placeholders (OneDrive `IO_REPARSE_TAG_CLOUD*`) still read as normal files or folders.
+    static func classifyWindowsAttributes(flags: UInt32, reparseTag: UInt32) -> FileAttributeType {
+        let reparsePoint: UInt32 = 0x0000_0400 // FILE_ATTRIBUTE_REPARSE_POINT
+        let device: UInt32       = 0x0000_0040 // FILE_ATTRIBUTE_DEVICE
+        let directory: UInt32    = 0x0000_0010 // FILE_ATTRIBUTE_DIRECTORY
+        let symlinkTag: UInt32   = 0xA000_000C // IO_REPARSE_TAG_SYMLINK
+        let mountTag: UInt32     = 0xA000_0003 // IO_REPARSE_TAG_MOUNT_POINT
+        if flags & reparsePoint != 0, reparseTag == symlinkTag || reparseTag == mountTag {
+            return .typeSymbolicLink
+        }
+        if flags & device != 0 { return .typeUnknown }
+        if flags & directory != 0 { return .typeDirectory }
+        return .typeRegular
+    }
+
     #if os(Windows)
     /// Normalizes a path for Win32 wide APIs (`\\?\` avoids the 260-char limit and strips Foundation's leading slash on `/C:/...`).
     static func windowsPath(_ raw: String) -> String {
@@ -61,38 +77,37 @@ enum LocalFile {
     /// RPCS3/RecompLauncher saves on Windows).
     static func metadata(_ path: String) -> Metadata? {
         var found = WIN32_FIND_DATAW()
-        let name = windowsPath(path)
+        var name = windowsPath(path)
+        while name.count > 7, name.hasSuffix(#"\"#), !name.hasSuffix(#":\"#) { name.removeLast() }
         guard let handle = (Array(name.utf16) + [0]).withUnsafeBufferPointer({ FindFirstFileW($0.baseAddress, &found) }),
               handle != INVALID_HANDLE_VALUE else { return nil }
         FindClose(handle)
         let size = UInt64(found.nFileSizeHigh) << 32 | UInt64(found.nFileSizeLow)
         let ticks = UInt64(found.ftLastWriteTime.dwHighDateTime) << 32 | UInt64(found.ftLastWriteTime.dwLowDateTime)
         let modified = Date(timeIntervalSince1970: Double(ticks) / 1e7 - 11_644_473_600)
-        let flags = found.dwFileAttributes
-        let type: FileAttributeType
-        if flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            type = .typeSymbolicLink
-        } else if flags & DWORD(FILE_ATTRIBUTE_DEVICE) != 0 {
-            type = .typeUnknown
-        } else if flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 {
-            type = .typeDirectory
-        } else {
-            type = .typeRegular
-        }
+        let type = classifyWindowsAttributes(flags: UInt32(found.dwFileAttributes), reparseTag: UInt32(found.dwReserved0))
         return Metadata(size: size, modified: modified, type: type)
     }
 
     static func fileType(_ url: URL) -> FileAttributeType? {
         let name = windowsPath(url.path)
         let flags = name.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
-        guard flags != DWORD.max, flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) == 0 else { return nil }
-        return flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 ? .typeDirectory : .typeRegular
+        guard flags != DWORD.max else { return nil }
+        let type: FileAttributeType
+        if flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            guard let meta = metadata(url.path) else { return nil }
+            type = meta.type
+        } else {
+            type = classifyWindowsAttributes(flags: UInt32(flags), reparseTag: 0)
+        }
+        return type == .typeDirectory || type == .typeRegular ? type : nil
     }
 
     static func isSymlink(_ url: URL) -> Bool {
         let name = windowsPath(url.path)
         let flags = name.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
-        return flags != DWORD.max && (flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) != 0
+        guard flags != DWORD.max, flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0 else { return false }
+        return metadata(url.path)?.type == .typeSymbolicLink
     }
 
     static func isRegularFile(_ url: URL, followSymlinks: Bool = false) -> Bool {

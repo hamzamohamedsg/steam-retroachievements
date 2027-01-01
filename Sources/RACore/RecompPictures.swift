@@ -619,10 +619,12 @@ struct RecompPictures: Sendable {
         }
         guard let pairs = match(entries, candidates: candidates, confirmNativeID: true) else { return nil }
         var images: [Int: Data] = [:]
+        var total = 0
         for (entryID, trophyID) in pairs {
             let iconName = "TROP\(pad3(trophyID)).PNG"
-            if let png = archive[iconName], png.count <= maxLocalImageBytes, XboxGame.isImage(png) {
+            if let png = archive[iconName], png.count <= maxLocalImageBytes, total + png.count <= maxTotalBytes, XboxGame.isImage(png) {
                 images[entryID] = png
+                total += png.count
             }
         }
         return images.isEmpty ? nil : images
@@ -638,7 +640,7 @@ struct RecompPictures: Sendable {
             if name.hasPrefix(".") { continue }
             guard fileType(setDir) == .typeDirectory else { continue }
             guard let meta = ps3MetadataNames.lazy.compactMap({
-                readLimited(setDir.appendingPathComponent($0), limit: 2 << 20).flatMap(TrophyMetadata.parse)
+                readLimited(PS3File.child(setDir, named: $0), limit: 2 << 20).flatMap(TrophyMetadata.parse)
             }).first else { continue }
 
             let candidates = meta.entries.map { t in
@@ -648,7 +650,7 @@ struct RecompPictures: Sendable {
             var images: [Int: Data] = [:]
             var total = 0
             for (entryID, trophyID) in pairs {
-                let iconURL = setDir.appendingPathComponent("TROP\(pad3(trophyID)).PNG")
+                let iconURL = PS3File.child(setDir, named: "TROP\(pad3(trophyID)).PNG")
                 if let png = readLimited(iconURL, limit: min(maxLocalImageBytes, maxTotalBytes - total)), XboxGame.isImage(png) {
                     images[entryID] = png
                     total += png.count

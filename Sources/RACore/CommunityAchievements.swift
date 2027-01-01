@@ -61,6 +61,7 @@ actor CommunityAchievements {
     private let download: Download
     private var working = Set<UInt32>()
     private var readers = [UInt32: CommunityReader]()
+    private var starting = [UInt32: Task<CommunityReader, Error>]()
 
     init(directory: URL, home: String, environment: [String: String] = ProcessInfo.processInfo.environment,
          steamFolders: [URL]? = nil, download: @escaping Download = fetch) {
@@ -79,11 +80,15 @@ actor CommunityAchievements {
         #endif
     }
 
-    private static var localPackageDirectory: URL {
+    static var defaultLocalPackageDirectory: URL? {
+        #if DEBUG
         #if os(macOS)
-        Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("community")
+        return Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("community")
         #else
-        URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("community")
+        return URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("community")
+        #endif
+        #else
+        return nil
         #endif
     }
 
@@ -97,7 +102,7 @@ actor CommunityAchievements {
     }
 
     static func fetch(_ package: Package) async throws -> VerifiedArchive {
-        try await fetch(package, transport: URLSessionTransport(), download: ReleaseDownload(), localDirectory: localPackageDirectory)
+        try await fetch(package, transport: URLSessionTransport(), download: ReleaseDownload(), localDirectory: defaultLocalPackageDirectory)
     }
 
     static func fetch(_ package: Package, transport: HTTPTransport, download: HTTPTransport, localDirectory: URL? = nil) async throws -> VerifiedArchive {
@@ -205,12 +210,14 @@ actor CommunityAchievements {
             }
             guard let apps = steamApps(package.game) else { throw Failure.unavailable }
             try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-            let reader = try CommunityReader(verified.data, directory: directory, steamApps: apps)
-            let panel = try JSONDecoder().decode(PanelPayload.self, from: reader.request("panel"))
+            let reader = try await CommunityReader.start(verified.data, directory: directory, steamApps: apps)
+            let panel = try JSONDecoder().decode(PanelPayload.self, from: await reader.send("panel"))
             guard panel.state == "matched", panel.achievements.count == package.game.count else { throw Failure.reader }
             try verified.data.write(to: archiveURL(verified.sha256), options: .atomic)
             try verified.sha256.write(to: cachedHashFile(id), atomically: true, encoding: .utf8)
             try verified.sha256.write(to: selectionFile(id), atomically: true, encoding: .utf8)
+            starting[id]?.cancel()
+            starting[id] = nil
             readers[id] = reader
         } else {
             try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -220,20 +227,50 @@ actor CommunityAchievements {
         return catalog()
     }
 
-    func stop(_ id: UInt32) { readers[id] = nil }
+    func stop(_ id: UInt32) {
+        starting[id]?.cancel()
+        starting[id] = nil
+        readers[id] = nil
+    }
 
-    func request(_ id: UInt32, _ command: String) throws -> Data {
+    func request(_ id: UInt32, _ command: String) async throws -> Data {
         guard let package = Self.packages[id] else { throw Failure.unavailable }
+        var active: CommunityReader?
         do {
-            if readers[id] == nil {
+            if let existing = readers[id] {
+                active = existing
+            } else {
                 guard let local = cached(package), selected(package, hash: local.sha256),
                       let apps = steamApps(package.game) else { throw Failure.unavailable }
-                readers[id] = try CommunityReader(local.data, directory: directory, steamApps: apps)
+                let task: Task<CommunityReader, Error>
+                if let pending = starting[id] {
+                    task = pending
+                } else {
+                    let dir = directory
+                    let created = Task { try await CommunityReader.start(local.data, directory: dir, steamApps: apps) }
+                    starting[id] = created
+                    task = created
+                }
+                let started: CommunityReader
+                do {
+                    started = try await task.value
+                } catch {
+                    if starting[id] == task { starting[id] = nil }
+                    throw error
+                }
+                if starting[id] == task { starting[id] = nil }
+                guard let current = cached(package), selected(package, hash: current.sha256) else { throw Failure.unavailable }
+                if let existing = readers[id] {
+                    active = existing
+                } else {
+                    readers[id] = started
+                    active = started
+                }
             }
-            guard let reader = readers[id] else { throw Failure.reader }
-            return try reader.request(command)
+            guard let reader = active else { throw Failure.reader }
+            return try await reader.send(command)
         } catch {
-            stop(id)
+            if let active, readers[id] === active { readers[id] = nil }
             throw error
         }
     }
@@ -244,7 +281,7 @@ private final class LineReader: @unchecked Sendable {
     private let condition = NSCondition()
     private var buffer = Data()
     private var ended = false
-    private let maxBytes = 8_388_608
+    private let maxBytes = 16 << 20
 
     init(_ handle: FileHandle) {
         Thread.detachNewThread { [weak self] in
@@ -285,16 +322,42 @@ private final class LineReader: @unchecked Sendable {
 
 /// Keep each helper isolated from the app and its credentials. Extract only verified bytes
 /// to a private temporary directory, never launch an executable from the download cache.
-private final class CommunityReader {
+private final class CommunityReader: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "sra.community.reader", qos: .userInitiated)
     #if os(Windows)
     private var childProcess: HANDLE?
     private var inputWrite: HANDLE?
     private var outputRead: HANDLE?
+    private var readBuffer = Data()
     #else
     private let process = Process(), input = Pipe(), output = Pipe()
     private let reader: LineReader
     #endif
     private let temp = FileManager.default.temporaryDirectory.appendingPathComponent("sra-community-\(UUID().uuidString)")
+
+    static func start(_ bytes: Data, directory: URL, steamApps: URL) async throws -> CommunityReader {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try CommunityReader(bytes, directory: directory, steamApps: steamApps))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func send(_ command: String) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    continuation.resume(returning: try self.request(command))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
 
     init(_ bytes: Data, directory: URL, steamApps: URL) throws {
         let fm = FileManager.default
@@ -462,12 +525,18 @@ private final class CommunityReader {
         }
         #else
         try? input.fileHandleForWriting.close()
-        if process.isRunning { process.terminate() }
+        if process.isRunning {
+            process.terminate()
+            let deadline = Date().addingTimeInterval(0.2)
+            while process.isRunning, Date() < deadline { usleep(10_000) }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+        }
         #endif
         try? FileManager.default.removeItem(at: temp)
     }
 
-    func request(_ command: String) throws -> Data {
+    private func request(_ command: String) throws -> Data {
         #if os(Windows)
         guard let childProcess, let inputWrite, let outputRead,
               WaitForSingleObject(childProcess, 0) == WAIT_TIMEOUT else { throw CommunityAchievements.Failure.reader }
@@ -476,9 +545,13 @@ private final class CommunityReader {
         guard payload.withUnsafeBytes({ WriteFile(inputWrite, $0.baseAddress, DWORD(payload.count), &written, nil) }),
               Int(written) == payload.count else { throw CommunityAchievements.Failure.reader }
         let deadline = Date().addingTimeInterval(5)
-        var line = Data()
-        var byte: UInt8 = 0
+        let maxBytes = 16 << 20
         while Date() < deadline {
+            if let newline = readBuffer.firstIndex(of: 10) {
+                let line = Data(readBuffer[...newline])
+                readBuffer.removeSubrange(...newline)
+                return line
+            }
             var avail: DWORD = 0
             guard PeekNamedPipe(outputRead, nil, 0, nil, &avail, nil) else { throw CommunityAchievements.Failure.reader }
             if avail == 0 {
@@ -486,11 +559,13 @@ private final class CommunityReader {
                 Thread.sleep(forTimeInterval: 0.01)
                 continue
             }
+            let want = min(Int(avail), 65_536)
+            var chunk = [UInt8](repeating: 0, count: want)
             var got: DWORD = 0
-            guard ReadFile(outputRead, &byte, 1, &got, nil), got == 1 else { throw CommunityAchievements.Failure.reader }
-            line.append(byte)
-            if line.count > 16 << 20 { throw CommunityAchievements.Failure.reader }
-            if byte == 10 { return line }
+            guard chunk.withUnsafeMutableBytes({ ReadFile(outputRead, $0.baseAddress, DWORD(want), &got, nil) }),
+                  got > 0 else { throw CommunityAchievements.Failure.reader }
+            if readBuffer.count + Int(got) > maxBytes { throw CommunityAchievements.Failure.reader }
+            readBuffer.append(contentsOf: chunk[..<Int(got)])
         }
         throw CommunityAchievements.Failure.reader
         #else

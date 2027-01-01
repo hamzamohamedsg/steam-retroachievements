@@ -9,10 +9,10 @@ enum AppPaths {
     static let app: URL? = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL : nil
     #else
     #if os(Windows)
-    static let data = URL(fileURLWithPath: ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? home.appendingPathComponent("AppData/Local").path)
+    static let data = URL(fileURLWithPath: ProcessInfo.processInfo.environment["LOCALAPPDATA"].flatMap { $0.isEmpty ? nil : $0 } ?? home.appendingPathComponent("AppData/Local").path)
         .appendingPathComponent("steam-retroachievements")
     #else
-    static let data = URL(fileURLWithPath: ProcessInfo.processInfo.environment["XDG_DATA_HOME"] ?? home.appendingPathComponent(".local/share").path)
+    static let data = URL(fileURLWithPath: ProcessInfo.processInfo.environment["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home.appendingPathComponent(".local/share").path)
         .appendingPathComponent("steam-retroachievements")
     #endif
     static let log = data.appendingPathComponent("steam-retroachievements.log")
@@ -37,10 +37,17 @@ enum Log {
     /// Cap log size at 2 MiB; rotate to `.old` so long-running sessions never grow unbounded on disk.
     private static let maxBytes: UInt64 = 2 << 20
     nonisolated(unsafe) private static let formatter = ISO8601DateFormatter()
+    nonisolated(unsafe) private static var disabled = false
+
+    /// Stops further log writes and waits for any queued writes to finish (used before uninstall removes the data/log files).
+    static func disableAndDrain() {
+        queue.sync { disabled = true }
+    }
 
     private static func write(_ level: String, _ msg: String) {
         let now = Date()
         queue.async {
+            guard !disabled else { return }
             let line = "\(formatter.string(from: now)) \(level) \(msg)\n"
             #if !os(macOS)
             print(line, terminator: "")  // no menu bar here: the terminal is where people look

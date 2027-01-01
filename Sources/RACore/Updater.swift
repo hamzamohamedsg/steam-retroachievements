@@ -28,15 +28,68 @@ public struct UpdateLayout: Sendable {
 
 /// Follows redirects only to GitHub's release hosts, and allows the time a 25 MB download takes on a slow connection.
 public struct ReleaseDownload: HTTPTransport {
-    final class Collector: NSObject, URLSessionDataDelegate, @unchecked Sendable {  // the session calls it serially
-        let done: CheckedContinuation<(Data, Int), Error>
-        var body = Data()
-        init(_ done: CheckedContinuation<(Data, Int), Error>) { self.done = done }
+    static let maxBytes = 256 << 20
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) { body.append(data) }
+    final class Collector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var done: CheckedContinuation<(Data, Int), Error>?
+        private let maxBytes: Int
+        private var body = Data()
+        private var task: URLSessionDataTask?
+        private var cancelled = false
+        private var exceededLimit = false
+
+        init(_ done: CheckedContinuation<(Data, Int), Error>, maxBytes: Int = ReleaseDownload.maxBytes) {
+            self.done = done
+            self.maxBytes = maxBytes
+        }
+
+        func attach(_ task: URLSessionDataTask) {
+            let shouldCancel: Bool = lock.withLock {
+                self.task = task
+                return cancelled
+            }
+            if shouldCancel { task.cancel() } else { task.resume() }
+        }
+
+        func cancel() {
+            let (active, cont): (URLSessionDataTask?, CheckedContinuation<(Data, Int), Error>?) = lock.withLock {
+                cancelled = true
+                let c = done
+                done = nil
+                return (task, c)
+            }
+            active?.cancel()
+            cont?.resume(throwing: CancellationError())
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let overflow: Bool = lock.withLock {
+                guard done != nil, !cancelled else { return false }
+                if body.count + data.count > maxBytes {
+                    exceededLimit = true
+                    body.removeAll(keepingCapacity: false)
+                    return true
+                }
+                body.append(data)
+                return false
+            }
+            if overflow { dataTask.cancel() }
+        }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            if let error { done.resume(throwing: error) } else { done.resume(returning: (body, (task.response as? HTTPURLResponse)?.statusCode ?? 0)) }
+            let outcome: (CheckedContinuation<(Data, Int), Error>?, Result<(Data, Int), Error>) = lock.withLock {
+                let c = done
+                done = nil
+                if exceededLimit { return (c, .failure(UpdateFailure.download)) }
+                if let error { return (c, .failure(error)) }
+                return (c, .success((body, (task.response as? HTTPURLResponse)?.statusCode ?? 0)))
+            }
+            guard let cont = outcome.0 else { return }
+            switch outcome.1 {
+            case .success(let value): cont.resume(returning: value)
+            case .failure(let err): cont.resume(throwing: err)
+            }
         }
 
         // Refusing ends the transfer with the redirect's own status, which isn't 200, so the download is rejected.
@@ -46,19 +99,55 @@ public struct ReleaseDownload: HTTPTransport {
         }
     }
 
+    private final class CancellationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var collector: Collector?
+        private var cancelled = false
+
+        /// Returns true if cancellation already occurred before registration.
+        func set(_ collector: Collector) -> Bool {
+            lock.withLock {
+                if cancelled { return true }
+                self.collector = collector
+                return false
+            }
+        }
+
+        func cancel() {
+            let target: Collector? = lock.withLock {
+                cancelled = true
+                return collector
+            }
+            target?.cancel()
+        }
+    }
+
     public init() {}
 
     public func get(_ url: URL, headers: [String: String]) async throws -> (Data, Int) {
+        try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 600
         config.timeoutIntervalForResource = 1800
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.setValue("steam-retroachievements/0.1", forHTTPHeaderField: "User-Agent")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        return try await withCheckedThrowingContinuation { done in
-            let session = URLSession(configuration: config, delegate: Collector(done), delegateQueue: nil)
-            session.dataTask(with: request).resume()
-            session.finishTasksAndInvalidate()
+        let box = CancellationBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { done in
+                let collector = Collector(done)
+                let session = URLSession(configuration: config, delegate: collector, delegateQueue: nil)
+                let task = session.dataTask(with: request)
+                if box.set(collector) {
+                    collector.cancel()
+                    session.invalidateAndCancel()
+                } else {
+                    collector.attach(task)
+                    session.finishTasksAndInvalidate()
+                }
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
 }

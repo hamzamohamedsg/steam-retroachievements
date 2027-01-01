@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, setArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, setArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, openRA, steamBrowser, ps3Changed, syncLocal, sessions, recompGames, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -1935,4 +1935,118 @@ test("bpmInfo guards missing achievement points against NaN", () => {
   c.bpmInfo(host, p);
   assert.doesNotMatch(textOf(inner), /NaN/);
   assert.match(textOf(inner), /worth 0 points/);
+});
+
+test("recompPic unregisters controller focus and shifts focus to an adjacent tile on removal", () => {
+  const c = client(), { doc } = makeDoc();
+  const p = {
+    state: "matched", provider: "recomp",
+    game: { localID: "recomp:g", title: "Game", consoleName: "PC", details: [] },
+    achievements: [],
+  };
+  c.setCurrent({
+    appid: 10, bpm: true, payload: p,
+    recomp: {
+      about: {
+        name: "Game",
+        repoURL: "https://github.com/dev/game",
+        guideURL: "https://github.com/dev/game#readme",
+        pictures: [
+          { url: "https://raw.githubusercontent.com/dev/game/HEAD/broken.png", caption: "Broken" },
+          { url: "https://raw.githubusercontent.com/dev/game/HEAD/small.png", caption: "Small" },
+        ],
+        updates: [],
+      },
+    },
+  });
+  const sec = c.bpmCommunity(doc, p);
+  const unregistered = [];
+  const focusedNodes = [];
+  const fakeTree = {
+    CreateNode: () => {
+      const node = { Tree: fakeTree, SetProperties(props) { this.m_Properties = props; }, BTakeFocus() { focusedNodes.push(node); } };
+      return node;
+    },
+    RegisterNavigationItem: (node, el) => () => unregistered.push(el),
+  };
+  const fakeRoot = { Tree: fakeTree, m_element: { contains: () => true }, m_rgChildren: [] };
+  c.w.FocusNavController = { m_rgAllContexts: [{ m_rootWindow: doc.defaultView, m_rgGamepadNavigationTrees: [{ m_Root: fakeRoot }] }] };
+  const cleanups = [];
+  c.registerNav(doc, sec, cleanups, {});
+
+  const items = sec.querySelectorAll(".sra-item");
+  assert.ok(items.length >= 2);
+  const firstTile = items[0], secondTile = items[1];
+  doc.activeElement = firstTile;
+
+  // Trigger image error on the focused tile -> must unregister once, remove DOM node, and focus neighbor.
+  firstTile.querySelector("img").dispatch("error");
+  assert.equal(unregistered.filter((el) => el === firstTile).length, 1);
+  assert.equal(firstTile.isConnected, false);
+  assert.equal(focusedNodes[0], secondTile.sraNode);
+
+  // Calling the panel cleanup later must not double-unregister the already removed tile.
+  cleanups.forEach((fn) => fn());
+  assert.equal(unregistered.filter((el) => el === firstTile).length, 1);
+});
+
+test("ps3Changed('recomp') clears RecompLauncher sessions, progress, playtime, and current.recomp", async () => {
+  const c = client();
+  const ov = { appid: 12, app_type: 1073741824, minutes_playtime_forever: 2, rt_last_time_played: 50 };
+  const entry = { details: { nPlaytimeForever: 2, rtLastTimePlayed: 50 } };
+  c.apps.set(12, ov);
+  c.details.set(12, entry);
+  c.steamUI.details = async () => ({ strShortcutExe: "/recomplauncher", strShortcutLaunchOptions: "--play g" });
+  c.steamUI.achievementStore = () => ({ m_mapMyAchievements: new Map(), m_mapGlobalAchievements: new Map() });
+  let localRows = [{ appid: 12, provider: "recomp", unlocked: 2, total: 5, minutes: 40, lastPlayed: 900 }];
+  c.w.__sra_send = (raw) => {
+    const { id, method } = JSON.parse(raw);
+    if (method === "log") return;
+    queueMicrotask(() => c.w.__sra.receive({ id, result: method === "localProgress" ? localRows : method === "getPanel" ? { state: "noSet", provider: "recomp", game: { localID: "recomp:g", title: "G", details: [] }, achievements: [] } : [] }));
+  };
+
+  await c.syncLocal([{ appid: 12, name: "G", exe: "/recomplauncher", launchOptions: "--play g" }]);
+  assert.ok(c.recompGames.has(12));
+  assert.ok(c.progress.has(12));
+  assert.ok(c.playtimes.has(12));
+
+  c.sessions.set(12, { local: { appid: 12 }, ps3: false, community: false, matched: true });
+  c.sessions.set(99, { local: { appid: 99 }, ps3: true, community: false, matched: true });
+  c.setCurrent({
+    appid: 12,
+    payload: { state: "matched", provider: "recomp", game: { localID: "recomp:g", title: "G", details: [] }, achievements: [] },
+    recomp: { about: { name: "Stale" } },
+  });
+
+  // Switch folder to one where the game no longer exists -> stale local state must be wiped.
+  localRows = [];
+  await c.ps3Changed("recomp");
+  assert.equal(c.sessions.has(12), false);
+  assert.equal(c.sessions.has(99), true);
+  assert.equal(c.progress.has(12), false);
+  assert.equal(c.playtimes.has(12), false);
+  assert.equal(ov.minutes_playtime_forever, 2);
+  assert.equal(c.getCurrent().recomp, null);
+});
+
+test("openRA and steamBrowser reject non-https URLs in Big Picture", () => {
+  const c = client();
+  const opened = [];
+  c.w.SteamClient.URL = { ExecuteSteamURL: (u) => opened.push(u) };
+  c.setCurrent({ appid: 10, bpm: true });
+
+  c.openRA("javascript:alert(1)");
+  c.openRA("steam://run/123");
+  c.openRA("http://example.com");
+  c.openRA(null);
+  c.steamBrowser("javascript:alert(1)");
+  c.steamBrowser("file:///etc/passwd");
+  assert.deepEqual(opened, []);
+
+  c.openRA("https://retroachievements.org/game/1");
+  c.steamBrowser("https://github.com/dev/game");
+  assert.deepEqual(opened, [
+    "steam://openurl/https://retroachievements.org/game/1",
+    "steam://openurl/https://github.com/dev/game",
+  ]);
 });

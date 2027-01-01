@@ -268,9 +268,11 @@ final class TrophyMetadata: NSObject, XMLParserDelegate {
 
     /// Rejects DTD declarations across UTF-8, UTF-16 (LE/BE), and legacy single-byte encodings without dropping valid non-UTF-8 SFM files.
     private static func containsDoctype(_ bytes: Data) -> Bool {
-        if let s = String(data: bytes, encoding: .utf8) ?? String(data: bytes, encoding: .utf16)
-            ?? String(data: bytes, encoding: .utf16LittleEndian) ?? String(data: bytes, encoding: .utf16BigEndian) {
-            if s.range(of: "<!DOCTYPE", options: .caseInsensitive) != nil { return true }
+        for encoding: String.Encoding in [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian] {
+            if let s = String(data: bytes, encoding: encoding),
+               s.range(of: "<!DOCTYPE", options: .caseInsensitive) != nil {
+                return true
+            }
         }
         // Fallback byte scan for Shift-JIS / ISO-8859-1 or mixed-encoding XML.
         return bytes.range(of: Data("<!DOCTYPE".utf8)) != nil || bytes.range(of: Data("<!doctype".utf8)) != nil

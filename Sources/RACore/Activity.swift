@@ -96,6 +96,7 @@ public enum ActivityBuilder {
                 if s.hasPrefix("<![CDATA["), s.hasSuffix("]]>") { s = String(s.dropFirst(9).dropLast(3)) }
                 s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
                 for (entity, text) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#039;", "'"), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] { s = s.replacingOccurrences(of: entity, with: text) }
+                s = s.replacingOccurrences(of: "</?[A-Za-z][^>]*>", with: "", options: .regularExpression)
                 return s.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             guard let date = f.date(from: tag("pubDate")) else { return nil }
