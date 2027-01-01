@@ -70,16 +70,16 @@ extension BridgeHandler {
         return RecompAchievements(dataDirectory: match.dataDirectory, gameID: match.id, title: shortcut.name)
     }
 
-    /// With the pictures found earlier. When there are none (or partial hits with local game files),
-    /// they're looked for meanwhile, and the page gets them once they're here.
-    func withPictures(_ provider: RecompAchievements, _ snapshot: RecompAchievements.Snapshot?, _ shortcut: ShortcutInfo) async -> RecompAchievements {
+    /// With the pictures found earlier. When there are none yet, they're looked for in the background
+    /// and pushed to the page once found.
+    func withPictures(_ provider: RecompAchievements, _ snapshot: RecompAchievements.Snapshot?, _ shortcut: ShortcutInfo,
+                      cooldown: TimeInterval = 0) async -> RecompAchievements {
         guard let cache, let snapshot, let list = snapshot.list, !list.achievements.isEmpty else { return provider }
         var request = RecompPictures.Request(gameID: snapshot.resolved, titles: [shortcut.name], console: list.console ?? "",
                                              entries: list.achievements.map { .init(id: $0.id, title: $0.title, description: $0.description, native: $0.native) }, folders: [])
         var provider = provider
         provider.pictures = RecompPictures.saved(request, cache: cache)
-        let incomplete = provider.pictures.count < request.entries.count
-        guard (provider.pictures.isEmpty || incomplete), await recompPictures.begin(request.gameID) else { return provider }
+        guard provider.pictures.isEmpty, await recompPictures.begin(request.gameID, cooldown: cooldown) else { return provider }
         let found = provider
         Task.detached(priority: .utility) { [self] in
             var provider = found
@@ -300,9 +300,20 @@ final class RecompLinks: @unchecked Sendable {
     func contains(_ url: String) -> Bool { lock.withLock { urls.contains(url) } }
 }
 
-/// Deduplicates concurrent picture searches for the same game; the disk cache handles negative-cache TTL.
+/// Deduplicates concurrent picture searches and throttles repeated mid-game retries for games without pictures.
 actor RecompPictureSearches {
     private var running = Set<String>()
-    func begin(_ gameID: String) -> Bool { running.insert(gameID).inserted }
-    func end(_ gameID: String) { running.remove(gameID) }
+    private var lastAttempt = [String: Date]()
+
+    func begin(_ gameID: String, cooldown: TimeInterval = 0, now: Date = Date()) -> Bool {
+        guard !running.contains(gameID) else { return false }
+        if cooldown > 0, let prev = lastAttempt[gameID], now.timeIntervalSince(prev) < cooldown { return false }
+        running.insert(gameID)
+        return true
+    }
+
+    func end(_ gameID: String, now: Date = Date()) {
+        running.remove(gameID)
+        lastAttempt[gameID] = now
+    }
 }

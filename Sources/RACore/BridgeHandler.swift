@@ -287,13 +287,18 @@ public final class BridgeHandler: BridgeHandling {
             let known = p.start ? nil : await recompMonitor.provider(p.shortcut.appid)
             guard p.start || known != nil, var provider = recompProvider(p.shortcut, known: known) else { return try encode(LocalMonitor<RecompAchievements>.Update(restart: true)) }
             await provider.settled()
-            let snap = provider.snapshot()
-            // Also resolve pictures once a pack subgame becomes active mid-session (when p.start saw noSet).
-            if p.start || (provider.pictures.isEmpty && !(snap?.list?.achievements.isEmpty ?? true)) {
-                provider = await withPictures(provider, snap, p.shortcut)
-                if !p.start, !provider.pictures.isEmpty { await recompMonitor.replace(provider, p.shortcut.appid) }
+            var update = await recompMonitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: since)
+            // Only look up pictures on start or when a new matched snapshot was just read (e.g. a pack subgame resolved mid-session),
+            // never re-opening store.json or walking ROM folders on idle 3 s polls.
+            if (p.start || update.panel?.state == .matched), provider.pictures.isEmpty,
+               let snap = await recompMonitor.snapshot(p.shortcut.appid) {
+                provider = await withPictures(provider, snap, p.shortcut, cooldown: 300)
+                if !provider.pictures.isEmpty {
+                    await recompMonitor.replace(provider, p.shortcut.appid)
+                    if update.panel != nil { update.panel = provider.panel(snap) }
+                }
             }
-            return try encode(await recompMonitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: since))
+            return try encode(update)
         case "ps3Icon":
             return try encode(ps3Icon(d.decode(PathParams.self, from: params).path))
         case "ps3TrophyIcons":

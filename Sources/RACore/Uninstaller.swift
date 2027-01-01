@@ -15,7 +15,7 @@ public enum Uninstaller {
         let fm = FileManager.default
         disableLogin()
         deleteCredentials()
-        for url in [p.dataDir, p.log] where fm.fileExists(atPath: url.path) {
+        for url in [p.dataDir, p.log, p.log.appendingPathExtension("old")] where fm.fileExists(atPath: url.path) {
             try fm.removeItem(at: url)
         }
         #if os(macOS)

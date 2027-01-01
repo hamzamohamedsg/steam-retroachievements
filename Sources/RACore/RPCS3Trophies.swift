@@ -34,7 +34,12 @@ struct RPCS3Trophies: LocalSource {
     /// When each set's state was last saved, asked of the folder on Windows so RPCS3's save never fails.
     func saved() -> [String: Date?] {
         Dictionary(uniqueKeysWithValues: game.sets.keys.map { id in
+            #if os(Windows)
+            // Never call PS3File.child/FileManager.fileExists here on Windows: opening a handle collides with RPCS3 saves.
+            let path = folder(id).appendingPathComponent("TROPUSR.DAT").path
+            #else
             let path = PS3File.child(folder(id), named: "TROPUSR.DAT").path
+            #endif
             return (path, LocalFile.modified(path))
         })
     }

@@ -110,9 +110,13 @@ enum PS3File {
         }
     }
 
-    /// Exact child first; on case-sensitive filesystems (Linux), falls back to a case-insensitive directory entry match.
+    /// Exact child first; on case-sensitive filesystems (Linux) or inside disc images, falls back to a case-insensitive match.
     static func child(_ dir: URL, named name: String) -> URL {
         let exact = dir.appendingPathComponent(name)
+        #if os(Windows)
+        // Windows filesystem paths are case-insensitive; skip FileManager.fileExists to avoid unnecessary handle opens.
+        if PS3Disc(dir) == nil { return exact }
+        #endif
         if exists(exact) { return exact }
         if let hit = children(dir).first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
             return dir.appendingPathComponent(hit)

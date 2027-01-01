@@ -51,10 +51,14 @@ public struct RomHasher: Fingerprinting {
         let ext = URL(fileURLWithPath: romPath).pathExtension.lowercased()
         if Self.unhashableExtensions.contains(ext) { return [] }
         var openedArchive = false
+        var skippedUnhashable = false
         var results: [ConsoleHash] = withIterator(romPath: romPath, consoleId: nil, failed: [ConsoleHash]()) { it, innerName in
             if innerName != nil { openedArchive = true }
             let effectiveExt = innerName.map { URL(fileURLWithPath: $0).pathExtension.lowercased() } ?? ext
-            if Self.unhashableExtensions.contains(effectiveExt) { return [ConsoleHash]() }
+            if Self.unhashableExtensions.contains(effectiveExt) {
+                skippedUnhashable = true
+                return [ConsoleHash]()
+            }
             if let mapped = Self.extraExtensionConsoles[effectiveExt] {
                 withUnsafeMutableBytes(of: &it.consoles) { buf in
                     for i in 0..<buf.count { buf[i] = 0 }
@@ -72,8 +76,8 @@ public struct RomHasher: Fingerprinting {
             return out
         }
         // Valid Arcade ROM sets (.zip/.7z of chip files like 201-p1.p1) have no cartridge extension inside; hash the archive itself as Arcade.
-        // Never fall back to filename hashing when opening the archive failed (corrupt or oversized archive).
-        if results.isEmpty && openedArchive && (ext == "zip" || ext == "7z") {
+        // Never fall back to filename hashing when opening the archive failed (corrupt/oversized) or held an unhashable disc format (e.g. .cso).
+        if results.isEmpty && openedArchive && !skippedUnhashable && (ext == "zip" || ext == "7z") {
             if case .hash(let h) = fingerprint(romPath: romPath, consoleId: Self.arcade) {
                 results.append(ConsoleHash(consoleId: Self.arcade, hash: h))
             }

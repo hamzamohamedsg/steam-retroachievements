@@ -55,7 +55,7 @@ enum Log {
             let url = AppPaths.log
             let fm = FileManager.default
             if let attrs = try? fm.attributesOfItem(atPath: url.path),
-               let size = attrs[.size] as? UInt64, size >= maxBytes {
+               let size = (attrs[.size] as? NSNumber)?.uint64Value, size >= maxBytes {
                 let backup = url.appendingPathExtension("old")
                 try? fm.removeItem(at: backup)
                 try? fm.moveItem(at: url, to: backup)

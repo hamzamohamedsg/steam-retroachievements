@@ -2855,6 +2855,8 @@
         }
         if (disposed || pages.get(appid) !== page) return;
         if (results.isConnected) closeOverlay?.();
+        const activeSession = sessions.get(appid);
+        if (activeSession && activeSession.matched === null) { delete activeSession.backoff; activeSession.next = 0; }
         syncLibrary();
         syncPlaytimes(shortcut);
         // A new page: a reply still on its way is about the game this one replaces.
@@ -5253,14 +5255,15 @@
   let recompPopups = readSetting(RECOMP_POPUPS_KEY) !== "0";
   // The unlocks a running local game earned since the last look, or since it started.
   const pollLocal = async (appid, s) => {
-    const setup = s.ps3 ? ps3Setup : null, update = await call("localPoll", { shortcut: s.local, start: !!s.start, since: s.since }, 120000);
-    if (disposed || (s.ps3 && setup !== ps3Setup) || (s.community && !activeCommunity.has(appid))) return;
+    const provider = s.provider ?? (s.ps3 ? "rpcs3" : null), gens = snapshotGens();
+    const update = await call("localPoll", { shortcut: s.local, start: !!s.start, since: s.since }, 120000);
+    if (disposed || !genUnchanged(provider, gens) || (s.community && !activeCommunity.has(appid))) return;
     // Not found yet, or the settings changed: look the game up again, which can take a walk through the disk.
     s.start = update.restart;
     if (update.restart) s.next = Date.now() + 15000;
     if (!update.panel) return;
     await dressIcons(update.panel);
-    if (disposed || (s.ps3 && setup !== ps3Setup) || (s.community && !activeCommunity.has(appid))) return;
+    if (disposed || !genUnchanged(provider ?? update.panel?.provider, gens) || (s.community && !activeCommunity.has(appid))) return;
     // Steam's own windows first: the page may be closed, with Steam in the tray.
     feedSteam(appid, update.panel);
     if (current?.appid === appid) {
@@ -5319,8 +5322,9 @@
               s.matched = false;
               continue;
             } else {
-              // notMatched / signedOut: re-check periodically in case the user picks a game or signs in mid-session.
-              s.next = Date.now() + 30000;
+              // notMatched / signedOut: back off up to 5 min for unmatched games so disc images aren't re-hashed every 30 s.
+              s.backoff = panel?.state === "notMatched" ? Math.min((s.backoff ?? 15000) * 2, 300000) : 30000;
+              s.next = Date.now() + s.backoff;
               continue;
             }
           }

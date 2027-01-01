@@ -205,20 +205,79 @@ enum RecompLauncher {
         return nil
     }
 
+    private final class InstallPathsCache: @unchecked Sendable {
+        struct GamePath { let id: String; let rawPath: String; let rootKey: String }
+        struct Entry { let modified: Date?; let size: UInt64?; let games: [GamePath] }
+        private let lock = NSLock()
+        private var byPath = [String: Entry]()
+
+        func get(_ key: String, modified: Date?, size: UInt64?) -> [GamePath]? {
+            lock.withLock {
+                guard let e = byPath[key], e.modified == modified, e.size == size else { return nil }
+                return e.games
+            }
+        }
+
+        func set(_ key: String, modified: Date?, size: UInt64?, games: [GamePath]) {
+            lock.withLock { byPath[key] = Entry(modified: modified, size: size, games: games) }
+        }
+    }
+    private static let installPathsCache = InstallPathsCache()
+
+    /// Lightweight `library.json` install-path lookup cached by mtime+size (never decodes the 22 MB catalog).
+    private static func installPaths(in dataDirectory: URL) -> [InstallPathsCache.GamePath] {
+        let url = dataDirectory.appendingPathComponent("library.json")
+        guard let meta = LocalFile.metadata(url.path) else { return [] }
+        let key = folderKey(url)
+        if let cached = installPathsCache.get(key, modified: meta.modified, size: meta.size) { return cached }
+        struct MinimalGame: Decodable {
+            var id: String?
+            var path: String
+            enum CodingKeys: String, CodingKey { case id, path }
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                guard let path = c.soft(String.self, forKey: .path), !path.isEmpty else {
+                    throw DecodingError.dataCorruptedError(forKey: .path, in: c, debugDescription: "missing path")
+                }
+                id = c.soft(String.self, forKey: .id)
+                self.path = path
+            }
+        }
+        struct MinimalLibrary: Decodable {
+            var installed: [String: MinimalGame]
+            enum CodingKeys: String, CodingKey { case installed }
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                installed = (c.soft([String: RecompAchievements.Soft<MinimalGame>].self, forKey: .installed) ?? [:]).compactMapValues(\.value)
+            }
+        }
+        guard let data = PS3File.read(url, limit: 16 << 20),
+              let lib = try? JSONDecoder().decode(MinimalLibrary.self, from: data) else { return [] }
+        var games = [InstallPathsCache.GamePath]()
+        for (gameID, entry) in lib.installed where validID(gameID) && (entry.id == nil || entry.id == gameID) {
+            let rootKey = MatchStore.key(URL(fileURLWithPath: entry.path).resolvingSymlinksInPath().standardizedFileURL.path)
+            guard !rootKey.isEmpty else { continue }
+            games.append(.init(id: gameID, rawPath: entry.path, rootKey: rootKey))
+        }
+        installPathsCache.set(key, modified: meta.modified, size: meta.size, games: games)
+        return games
+    }
+
     /// Matches a shortcut pointing directly at a recompiled game's installed executable inside a known RecompLauncher library.
     static func matchDirectExecutable(exe: String, in dataDirectories: [URL],
                                       backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> Match? {
         let lowerExe = exe.lowercased()
-        let bare = exe.dropFirst().hasPrefix(":") && !exe.contains("\"") && (lowerExe.hasSuffix(".exe") || lowerExe.hasSuffix(".bat"))
+        let bare = exe.dropFirst().hasPrefix(":") && !exe.contains("\"")
+            && !lowerExe.contains(".exe ") && !lowerExe.contains(".bat ")
+            && (lowerExe.hasSuffix(".exe") || lowerExe.hasSuffix(".bat"))
         guard let rawPath = bare ? exe : EmulatorLaunch.tokenize(exe, backslashEscapes: backslashEscapes).first,
               !rawPath.isEmpty else { return nil }
         let resolvedExe = MatchStore.key(URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL.path)
         for dataDir in dataDirectories where isFolder(dataDir) {
-            for game in loadLibrary(in: dataDir) {
-                let gameRoot = MatchStore.key(URL(fileURLWithPath: game.path).resolvingSymlinksInPath().standardizedFileURL.path)
-                guard !gameRoot.isEmpty else { continue }
-                let sep = gameRoot.hasSuffix("/") ? "" : "/"
-                if resolvedExe == gameRoot || resolvedExe.hasPrefix(gameRoot + sep) {
+            for game in installPaths(in: dataDir) {
+                let sep = game.rootKey.hasSuffix("/") ? "" : "/"
+                if (resolvedExe == game.rootKey || resolvedExe.hasPrefix(game.rootKey + sep)),
+                   isFolder(URL(fileURLWithPath: game.rawPath)) {
                     return Match(id: game.id, dataDirectory: dataDir, target: nil)
                 }
             }

@@ -14,8 +14,9 @@ extension RecompProject {
         parser.delegate = parserDelegate
         guard parser.parse(), parser.parserError == nil, parserDelegate.sawFeed else { return nil }
 
+        let canonical = canonicalFeedRepo(parserDelegate.feedLink) ?? (owner, name)
         let updates = parserDelegate.entries.compactMap { raw -> SavedUpdate? in
-            guard let link = validateGitHubLink(raw.link, owner: owner, name: name),
+            guard let link = validateGitHubLink(raw.link, owner: canonical.owner, name: canonical.name),
                   let date = parseISO8601(raw.updated) else { return nil }
             let version = versionFromLink(link)
             let rawTitle = collapseWhitespace(raw.title)
@@ -33,6 +34,7 @@ extension RecompProject {
             var title = "", updated = "", link = "", content = ""
         }
         var sawFeed = false
+        var feedLink = ""
         var entries = [Entry]()
         private var current: Entry?
         private var entryDepth = 0
@@ -48,6 +50,13 @@ extension RecompProject {
             if elementName == "entry", sawFeed, current == nil {
                 if entries.count < maxEntries { current = Entry() }
                 entryDepth = 0
+                return
+            }
+            if sawFeed, current == nil, elementName == "link", feedLink.isEmpty {
+                let rel = a["rel"]?.lowercased()
+                if rel == "alternate" || rel == nil, let href = a["href"] {
+                    feedLink = href.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 return
             }
             guard current != nil else { return }
@@ -106,13 +115,27 @@ extension RecompProject {
         }
     }
 
+    /// Extracts `(owner, name)` from a redirected GitHub releases feed's `<link rel="alternate" href="https://github.com/owner/name/releases"/>`.
+    private static func canonicalFeedRepo(_ raw: String) -> (owner: String, name: String)? {
+        guard !raw.isEmpty,
+              let components = URLComponents(string: raw),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == "github.com",
+              components.user == nil, components.password == nil, components.port == nil,
+              !components.path.contains("..") else { return nil }
+        let parts = components.path.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count == 3, parts[2].lowercased() == "releases",
+              let repo = RecompNames.validRepo("\(parts[0])/\(parts[1])") else { return nil }
+        return repo
+    }
+
     private static func validateGitHubLink(_ raw: String, owner: String, name: String) -> URL? {
         guard let components = URLComponents(string: raw),
               let scheme = components.scheme?.lowercased(), scheme == "https",
               let host = components.host?.lowercased(), host == "github.com",
               components.user == nil, components.password == nil, components.port == nil,
               !components.path.contains(".."),
-              components.path.lowercased().hasPrefix("/\(owner.lowercased())/\(name.lowercased())/"),
+              components.path.lowercased().hasPrefix("/\(owner.lowercased())/\(name.lowercased())/releases/"),
               let url = components.url else { return nil }
         return url
     }

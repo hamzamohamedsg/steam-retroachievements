@@ -258,11 +258,13 @@ actor CommunityAchievements {
                     if starting[id] == task { starting[id] = nil }
                     throw error
                 }
-                if starting[id] == task { starting[id] = nil }
-                guard let current = cached(package), selected(package, hash: current.sha256) else { throw Failure.unavailable }
                 if let existing = readers[id] {
                     active = existing
                 } else {
+                    // If stop(id) ran while the helper was starting, drop the started helper instead of storing it.
+                    guard starting[id] == task else { throw Failure.unavailable }
+                    starting[id] = nil
+                    guard let current = cached(package), selected(package, hash: current.sha256) else { throw Failure.unavailable }
                     readers[id] = started
                     active = started
                 }
@@ -276,7 +278,9 @@ actor CommunityAchievements {
     }
 }
 
-/// Cross-platform line-buffered pipe reader with bounded size and wait timeout.
+#if !os(Windows)
+/// POSIX line-buffered pipe reader with bounded size and wait timeout.
+/// Uses POSIX `read()` directly so short replies wake immediately instead of blocking for a full buffer like `FileHandle.read(upToCount:)`.
 private final class LineReader: @unchecked Sendable {
     private let condition = NSCondition()
     private var buffer = Data()
@@ -284,21 +288,28 @@ private final class LineReader: @unchecked Sendable {
     private let maxBytes = 16 << 20
 
     init(_ handle: FileHandle) {
+        let fd = handle.fileDescriptor
         Thread.detachNewThread { [weak self] in
             defer { try? handle.close() }
+            var scratch = [UInt8](repeating: 0, count: 65_536)
             while true {
-                // `read(upToCount:)` throws a Swift error instead of raising an uncaught ObjC exception like `availableData`.
-                let chunk = (try? handle.read(upToCount: 65_536)) ?? Data()
+                let n = scratch.withUnsafeMutableBytes { buf -> Int in
+                    while true {
+                        let got = read(fd, buf.baseAddress, buf.count)
+                        if got < 0 && errno == EINTR { continue }
+                        return got
+                    }
+                }
                 guard let self else { return }
                 condition.lock()
-                if chunk.isEmpty || buffer.count + chunk.count > maxBytes {
+                if n <= 0 || buffer.count + n > maxBytes {
                     ended = true
                     condition.broadcast()
                     condition.unlock()
                     return
                 }
-                buffer.append(chunk)
-                if chunk.contains(10) { condition.broadcast() }
+                buffer.append(contentsOf: scratch[..<n])
+                if scratch[..<n].contains(10) { condition.broadcast() }
                 condition.unlock()
             }
         }
@@ -319,11 +330,14 @@ private final class LineReader: @unchecked Sendable {
         }
     }
 }
+#endif
 
 /// Keep each helper isolated from the app and its credentials. Extract only verified bytes
 /// to a private temporary directory, never launch an executable from the download cache.
 private final class CommunityReader: @unchecked Sendable {
     private let queue = DispatchQueue(label: "sra.community.reader", qos: .userInitiated)
+    /// Accessed exclusively on `queue`: once a request fails or times out, reject subsequent queued requests so late replies cannot misalign.
+    private var broken = false
     #if os(Windows)
     private var childProcess: HANDLE?
     private var inputWrite: HANDLE?
@@ -350,9 +364,14 @@ private final class CommunityReader: @unchecked Sendable {
     func send(_ command: String) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
+                guard !self.broken else {
+                    continuation.resume(throwing: CommunityAchievements.Failure.reader)
+                    return
+                }
                 do {
                     continuation.resume(returning: try self.request(command))
                 } catch {
+                    self.broken = true
                     continuation.resume(throwing: error)
                 }
             }
@@ -530,7 +549,6 @@ private final class CommunityReader: @unchecked Sendable {
             let deadline = Date().addingTimeInterval(0.2)
             while process.isRunning, Date() < deadline { usleep(10_000) }
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
         }
         #endif
         try? FileManager.default.removeItem(at: temp)

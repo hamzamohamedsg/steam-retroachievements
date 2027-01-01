@@ -16,7 +16,12 @@ public enum Titles {
             }
         }
         s = s.replacingOccurrences(of: #"\([^)]*\)|\[[^\]]*\]"#, with: "", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"(?i)(?:\s*[-–—]\s*|\s+)(?:disc|disk|cd|rev|version|ver\.?)\s*[0-9a-z]+$"#, with: "", options: .regularExpression)
+        s = s.trimmingCharacters(in: .whitespaces)
+        s = s.replacingOccurrences(
+            of: #"(?i)(?:\s*[-–—]\s*|\s+)(?:(?:disc|disk|cd)\s*(?:[0-9]+(?:\s+of\s+[0-9]+)?|[a-d])|(?:rev\.?|ver\.?|version)\s+(?:v?[0-9]+(?:\.[0-9]+)*|[a-z]))$"#,
+            with: "",
+            options: .regularExpression
+        )
         return s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 

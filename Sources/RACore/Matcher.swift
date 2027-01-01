@@ -84,6 +84,8 @@ public actor Matcher {
     }
 
     private var catalogs: [Int: Catalog] = [:]
+    /// Avoids re-hashing unchanged multi-console ROMs on every visit once secondary consoles have been checked.
+    private var checkedMultiConsole: [String: (size: Int64, modified: Double)] = [:]
     private func catalog(_ consoleId: Int, refresh: Bool = false) async throws -> Catalog {
         let list: [RAGameListEntry]
         if refresh, let cached = ra as? CachedRA {
@@ -126,7 +128,10 @@ public actor Matcher {
             if !record.manual, verified == .unrecognizedHash, state.hasAnyHash {
                 let own = launch.emulator == .retroarch ? (launch.coreFile.map { Consoles.forCore(file: $0).map(\.id) } ?? []) : launch.emulator.consoles
                 let hasOtherCandidates = own.isEmpty || own.contains { $0 != console }
-                let lookupState = (state.consoles == [console] && hasOtherCandidates)
+                let romKey = MatchStore.key(rom)
+                let alreadyChecked = !refreshLists && checkedMultiConsole[romKey].map { $0.size == state.size && $0.modified == state.modified } == true
+                let shouldRehash = state.consoles == [console] && hasOtherCandidates && !alreadyChecked
+                let lookupState = shouldRehash
                     ? romState(rom, launch, preferred: nil, bypassCache: true)
                     : state
                 for candidate in lookupState.consoles {
@@ -134,10 +139,12 @@ public actor Matcher {
                     let games = try await catalog(candidate, refresh: refreshLists)
                     if store.record(romPath: rom) != record { return try await resolve(s, refreshLists: refreshLists) }
                     if let i = games.byHash[hash], let matchedId = games.baseID(games.list[i].id) {
+                        checkedMultiConsole.removeValue(forKey: romKey)
                         try? save(rom, matchedId, candidate, manual: false, lookupState)
                         return .matched(gameId: matchedId, consoleId: candidate, verification: .verified)
                     }
                 }
+                if shouldRehash { checkedMultiConsole[romKey] = (state.size, state.modified) }
             }
             if id != record.gameId || record.hash != state.hash(for: console) || record.size != state.size || record.modified != state.modified {
                 try? save(rom, id, console, manual: record.manual, state)

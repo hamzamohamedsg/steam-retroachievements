@@ -192,6 +192,9 @@ actor LocalMonitor<Source: LocalSource> {
     /// What this shortcut was found to be when it started.
     func provider(_ appid: UInt32) -> Source? { running[appid] }
 
+    /// The last snapshot read for this running shortcut, without re-opening disk files.
+    func snapshot(_ appid: UInt32) -> Source.Snapshot? { sessions[appid]?.previous }
+
     /// The same game with more known about it. Not for one that isn't running.
     func replace(_ provider: Source, _ appid: UInt32) { if running[appid] != nil { running[appid] = provider } }
 

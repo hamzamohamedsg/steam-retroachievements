@@ -324,7 +324,7 @@ public struct Scanner: Sendable {
         // Windows while enumerating PS2 CHDs. Walk names and distinguish directories
         // without reading the ROM contents.
         let manager = FileManager.default
-        let maxDepth = 12, maxVisited = 50_000
+        let maxDepth = 12, maxVisited = 250_000
         var files: [URL] = []
         var pending: [(url: URL, depth: Int)] = [(folder, 0)]
         var head = 0

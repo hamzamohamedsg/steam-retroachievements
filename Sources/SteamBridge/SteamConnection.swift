@@ -67,7 +67,24 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     public var onStateChange: ((SteamState) -> Void)?
     public var onError: ((String) -> Void)?
 
+    /// Serializes detached `marker.ensure()` calls against `stop()` so quitting/uninstalling can never race and recreate the debug marker.
+    private final class MarkerGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+
+        func setStopped(_ value: Bool) { lock.withLock { stopped = value } }
+
+        func ensure(_ marker: DebugMarker) -> String? {
+            lock.withLock {
+                guard !stopped else { return nil }
+                do { try marker.ensure(); return nil }
+                catch { return "\(error)" }
+            }
+        }
+    }
+
     let marker: DebugMarker
+    private let markerGate = MarkerGate()
     let script: () -> String
     let onBinding: @Sendable (String) async -> String?
     private var socket: DevToolsSocket?
@@ -96,6 +113,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
 
     public func start() {
         guard poller?.isCancelled != false else { return }
+        markerGate.setStopped(false)
         poller = Task { [weak self] in
             while !Task.isCancelled, self != nil {
                 self?.tick()
@@ -106,6 +124,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
 
     /// Uninstalling from inside Steam needs the current socket just long enough to deliver its reply.
     public func stop(keepingSocketForReply: Bool = false) {
+        markerGate.setStopped(true)
         poller?.cancel()
         probe?.cancel()
         reinject?.cancel()
@@ -144,16 +163,17 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         for _ in 0..<60 where Self.steamProcess().running { try? await Task.sleep(for: .milliseconds(500)) }
         guard !Self.steamProcess().running else { return }
         if FileManager.default.fileExists(atPath: steam) {
-            await Task.detached {
+            let started = await Task.detached { () -> Bool in
                 var si = STARTUPINFOW(), pi = PROCESS_INFORMATION()
                 si.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
                 var commandLine = Array("\"\(steam)\"".utf16) + [0]
-                let started = commandLine.withUnsafeMutableBufferPointer {
+                let ok = commandLine.withUnsafeMutableBufferPointer {
                     CreateProcessW(nil, $0.baseAddress, nil, nil, false, 0, nil, nil, &si, &pi)
                 }
-                if started { CloseHandle(pi.hProcess); CloseHandle(pi.hThread) }
+                if ok { CloseHandle(pi.hProcess); CloseHandle(pi.hThread) }
+                return ok
             }.value
-            return
+            if started { return }
         }
         await openSteam("main")
     }
@@ -195,10 +215,9 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         probe = Task {
             defer { probe = nil }
             guard !Task.isCancelled else { return }
-            let marker = self.marker
+            let marker = self.marker, gate = self.markerGate
             let (markerError, running, launched, markerCreated) = await Task.detached(priority: .utility) { () -> (String?, Bool, Date?, Date?) in
-                var err: String?
-                do { try marker.ensure() } catch { err = "\(error)" }
+                let err = gate.ensure(marker)
                 let (running, launched) = Self.steamProcess()
                 return (err, running, launched, marker.createdAt)
             }.value

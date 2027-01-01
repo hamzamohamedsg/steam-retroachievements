@@ -2070,7 +2070,8 @@ test("future local/community providers work with isLocal, isCommunity, resetProv
   assert.equal(c.sessions.has(2), true);
   assert.equal(c.progress.has(1), false);
 
-  // loadForOverlay drops a stale in-flight recomp panel if resetProvider('recomp') runs meanwhile.
+  // loadForOverlay seeds normally, and drops a stale in-flight recomp panel if resetProvider('recomp') runs meanwhile.
+  c.w.App = { m_CurrentUser: { strSteamID: "76561198000000000" } };
   c.apps.set(30, { appid: 30, app_type: 1073741824 });
   c.steamUI.details = async () => ({ strShortcutExe: "/recomplauncher", strShortcutLaunchOptions: "--play g" });
   c.steamUI.achievementStore = () => ({ m_mapMyAchievements: new Map(), m_mapGlobalAchievements: new Map() });
@@ -2087,10 +2088,78 @@ test("future local/community providers work with isLocal, isCommunity, resetProv
       queueMicrotask(() => c.w.__sra.receive({ id, result: [] }));
     }
   };
+  const freshOverlay = c.loadForOverlay(30, "getPanel");
+  await new Promise(setImmediate);
+  resolvePanel();
+  await freshOverlay;
+  assert.equal(c.seeded.has(30), true);
+  c.seeded.delete(30);
+
   const pendingOverlay = c.loadForOverlay(30, "getPanel");
   await new Promise(setImmediate);
   await c.resetProvider("recomp");
   resolvePanel();
   await pendingOverlay;
   assert.equal(c.seeded.has(30), false);
+});
+
+test("pollLocal works for PS3 sessions without ReferenceError and drops stale replies after resetProvider", async () => {
+  const c = client();
+  c.w.App = { m_CurrentUser: { strSteamID: "76561198000000000" } };
+  c.apps.set(50, { appid: 50, app_type: 1073741824 });
+  c.steamUI.achievementStore = () => ({ m_mapMyAchievements: new Map(), m_mapGlobalAchievements: new Map() });
+  const sent = [];
+  c.w.NotificationStore = {
+    m_nNextTestNotificationID: 1,
+    GetNotificationTargets: () => ({ 1: { strTest: "Achievement", proto: { fromObject: (o) => { sent.push(o.achievement_id); return { serializeBinary() {} }; } } } }),
+    OnNotification() {},
+  };
+  c.w.steamUI = c.steamUI;
+
+  const ps3Panel = {
+    state: "matched",
+    provider: "rpcs3",
+    game: { localID: "rpcs3:BLUS12345", title: "PS3 Game", consoleName: "PlayStation 3", iconURL: "", raURL: "", details: [] },
+    summary: { text: "1/2 trophies (50%)", pointsText: "", percent: 50 },
+    achievements: [
+      { localID: "rpcs3:NPWR01234_00:0", title: "First Trophy", description: "Earned", grade: "Bronze", badgeURL: "", unlocked: true, hardcore: false, unlockedAt: 1700000000, missable: false },
+      { localID: "rpcs3:NPWR01234_00:1", title: "Second Trophy", description: "Locked", grade: "Silver", badgeURL: "", unlocked: false, hardcore: false, missable: false },
+    ],
+  };
+
+  let resolvePoll;
+  c.w.__sra_send = (raw) => {
+    const { id, method } = JSON.parse(raw);
+    if (method === "log") return;
+    if (method === "localPoll") {
+      resolvePoll = (update) => c.w.__sra.receive({ id, result: update });
+    } else {
+      queueMicrotask(() => c.w.__sra.receive({ id, result: method === "ps3TrophyIcons" ? null : [] }));
+    }
+  };
+
+  // Normal PS3 poll succeeds (previously threw ReferenceError: ps3Setup is not defined) and emits trophy toast.
+  const session = { local: { appid: 50, name: "PS3 Game", exe: "/usr/bin/rpcs3", launchOptions: "--no-gui /g" }, ps3: true, provider: "rpcs3", start: true, since: 1699999900 };
+  const p1 = c.pollLocal(50, session);
+  await new Promise(setImmediate);
+  resolvePoll({ panel: ps3Panel, unlocks: ["rpcs3:NPWR01234_00:0"], restart: false });
+  await p1;
+  assert.equal(session.start, false);
+  assert.equal(c.seeded.has(50), true);
+  assert.deepEqual(sent, ["rpcs3:NPWR01234_00:0"]);
+
+  // Stale in-flight PS3 poll is discarded if resetProvider("rpcs3") runs meanwhile.
+  c.seeded.delete(50);
+  const p2 = c.pollLocal(50, session);
+  await new Promise(setImmediate);
+  await c.resetProvider("rpcs3");
+  resolvePoll({ panel: ps3Panel, unlocks: [], restart: false });
+  await p2;
+  assert.equal(c.seeded.has(50), false);
+});
+
+test("inject.js contains no dangling references to removed provider globals", () => {
+  for (const removed of ["ps3Setup", "recompSetup", "sagaIcons"]) {
+    assert.equal(new RegExp(`\\b${removed}\\b`).test(source), false, `Found dangling identifier: ${removed}`);
+  }
 });

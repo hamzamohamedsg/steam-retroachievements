@@ -147,6 +147,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
     private static func isBareWindowsExe(_ exe: String) -> Bool {
         guard exe.dropFirst().hasPrefix(":"), !exe.contains("\"") else { return false }
         let lower = exe.lowercased()
+        guard !lower.contains(".exe "), !lower.contains(".bat "), !lower.contains(".cmd ") else { return false }
         return lower.hasSuffix(".exe") || lower.hasSuffix(".bat") || lower.hasSuffix(".cmd")
     }
 

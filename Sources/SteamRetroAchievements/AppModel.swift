@@ -182,9 +182,13 @@ import WinSDK
     private static let loginPreferenceFile = AppPaths.data.appendingPathComponent("open-at-login-chosen")
 
     func setOpenAtLogin(_ on: Bool) -> Bool {
-        do { try LoginItem.set(on) } catch { Log.error("login item: \(error)") }
-        try? FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
-        try? Data().write(to: Self.loginPreferenceFile)
+        do {
+            try LoginItem.set(on)
+            try? FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
+            try? Data().write(to: Self.loginPreferenceFile)
+        } catch {
+            Log.error("login item: \(error)")
+        }
         return LoginItem.isEnabled
     }
 
@@ -431,7 +435,7 @@ import WinSDK
             // TopMost owner form keeps the picker in front of maximized Steam instead of spawning behind it.
             let owner = "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false; WindowState='Minimized'}; $f.Show(); $f.Activate(); "
             let script = directory
-                ? "Add-Type -AssemblyName System.Windows.Forms; \(owner)$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.AutoUpgradeEnabled = $true; try { if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath } } finally { $f.Dispose() }"
+                ? "Add-Type -AssemblyName System.Windows.Forms; \(owner)$d = New-Object System.Windows.Forms.FolderBrowserDialog; try { if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath } } finally { $f.Dispose() }"
                 : "Add-Type -AssemblyName System.Windows.Forms; \(owner)$d = New-Object System.Windows.Forms.OpenFileDialog; try { if ($d.ShowDialog($f) -eq 'OK') { $d.FileName } } finally { $f.Dispose() }"
             // PowerShell pipes text in the system's old code page otherwise, which garbles names like Pokémon.
             let utf8 = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "

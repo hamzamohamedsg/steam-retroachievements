@@ -388,6 +388,210 @@ struct ReviewFixesTests {
         #expect(EmulatorLaunch.match(exeA.path) == nil)
     }
 
+    // MARK: - Opus Review Regression Tests
+
+    #if !os(Windows)
+    @Test func communityHelperShortRepliesRespondImmediatelyWithoutWaitingForEOF() async throws {
+        let root = tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id: UInt32 = 32440
+        let package = try #require(CommunityAchievements.packages[id])
+        let steam = root.appendingPathComponent("Steam")
+        let apps = steam.appendingPathComponent("steamapps")
+        let install = apps.appendingPathComponent("common/Saga")
+        try FileManager.default.createDirectory(at: install, withIntermediateDirectories: true)
+        try Data().write(to: install.appendingPathComponent(package.game.exe))
+        try Data("""
+        "AppState"
+        {
+            "appid"     "\(id)"
+            "installdir" "Saga"
+            "StateFlags" "4"
+        }
+        """.utf8).write(to: apps.appendingPathComponent("appmanifest_\(id).acf"))
+
+        // Build a stand-in helper archive whose process stays open and answers short JSON lines on stdout.
+        let stage = root.appendingPathComponent("stage")
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let rows = (1...package.game.count).map { i in
+            """
+            {"localID":"saga:\(i)","title":"A\(i)","description":"D\(i)","points":10,"badgeURL":"","unlocked":false,"hardcore":false,"missable":false}
+            """
+        }.joined(separator: ",")
+        let panelJSON = #"{"provider":"saga","state":"matched","achievements":[\#(rows)],"subsets":[],"news":[]}"#
+        let helperScript = """
+        #!/bin/sh
+        while IFS= read -r line; do
+          case "$line" in
+            panel) printf '%s\\n' '\(panelJSON)' ;;
+            start) printf '%s\\n' '{"unlocks":["saga:1"]}' ;;
+            poll)  printf '%s\\n' '{"unlocks":[]}' ;;
+            *)     printf '%s\\n' '{}' ;;
+          esac
+        done
+        """
+        let bin = stage.appendingPathComponent(CommunityAchievements.binaryName)
+        try Data(helperScript.utf8).write(to: bin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        let archiveURL = root.appendingPathComponent("helper.tar.gz")
+        #expect(Updater.tar(["-czf", archiveURL.path, "-C", stage.path, CommunityAchievements.binaryName]).status == 0)
+        let archiveBytes = try Data(contentsOf: archiveURL)
+        let digest = Updater.sha256(archiveBytes)
+
+        let community = CommunityAchievements(directory: root.appendingPathComponent("data"), home: root.path, steamFolders: [steam]) { _ in
+            .init(data: archiveBytes, sha256: digest)
+        }
+        let started = Date()
+        let games = try await community.configure(id, enabled: true)
+        #expect(games.first(where: { $0.appid == id })?.enabled == true)
+        let panel = try JSONDecoder().decode(PanelPayload.self, from: await community.request(id, "panel"))
+        #expect(panel.state == .matched && panel.achievements.count == package.game.count)
+        let startReply = String(decoding: try await community.request(id, "start"), as: UTF8.self)
+        #expect(startReply.contains("saga:1"))
+        let pollReply = String(decoding: try await community.request(id, "poll"), as: UTF8.self)
+        #expect(pollReply.contains("unlocks"))
+        // Must complete promptly (not block waiting 5 s on read(upToCount:)).
+        #expect(Date().timeIntervalSince(started) < 3.0)
+        await community.stop(id)
+
+        // Concurrent requests arriving while the helper is starting must share the same startup and all succeed.
+        let concurrentPanels = try await withThrowingTaskGroup(of: PanelPayload.self) { group in
+            for _ in 0..<3 {
+                group.addTask {
+                    try JSONDecoder().decode(PanelPayload.self, from: await community.request(id, "panel"))
+                }
+            }
+            var panels = [PanelPayload]()
+            for try await p in group { panels.append(p) }
+            return panels
+        }
+        #expect(concurrentPanels.count == 3)
+        #expect(concurrentPanels.allSatisfy { $0.state == .matched && $0.achievements.count == package.game.count })
+
+        // Repeated start/stop cycles must not hang in CommunityReader.deinit.
+        for _ in 0..<15 {
+            let reply = String(decoding: try await community.request(id, "poll"), as: UTF8.self)
+            #expect(reply.contains("unlocks"))
+            await community.stop(id)
+        }
+    }
+    #endif
+
+    @Test func recompInstallPathsCacheDoesNotCacheFailedDecode() throws {
+        let root = tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dataDir = root.appendingPathComponent("recomp")
+        let gameDir = root.appendingPathComponent("GameA")
+        let gameExe = gameDir.appendingPathComponent("GameA")
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: gameExe)
+
+        let libURL = dataDir.appendingPathComponent("library.json")
+        let validData = try JSONSerialization.data(withJSONObject: [
+            "installed": ["game-a": ["id": "game-a", "path": gameDir.path]]
+        ])
+        let corruptData = Data(repeating: UInt8(ascii: "{"), count: validData.count)
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+        try corruptData.write(to: libURL)
+        try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: libURL.path)
+        #expect(RecompLauncher.matchDirectExecutable(exe: gameExe.path, in: [dataDir]) == nil)
+
+        // Overwrite with valid JSON of identical byte size and modification timestamp.
+        try validData.write(to: libURL)
+        try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: libURL.path)
+        let matched = RecompLauncher.matchDirectExecutable(exe: gameExe.path, in: [dataDir])
+        #expect(matched?.id == "game-a")
+    }
+
+    @Test func titlesCleanPreservesWordsContainingRevOrVersionAndStripsDiscBeforeRegionTags() {
+        #expect(Titles.clean("Ridge Racer Revolution.chd") == "Ridge Racer Revolution")
+        #expect(Titles.clean("Dance Dance Revolution.bin") == "Dance Dance Revolution")
+        #expect(Titles.clean("Resident Evil Revelations.3ds") == "Resident Evil Revelations")
+        #expect(Titles.clean("Yars' Revenge.a26") == "Yars' Revenge")
+        #expect(Titles.clean("Pokemon Emerald Version.gba") == "Pokemon Emerald Version")
+        #expect(Titles.clean("Sonic CD.chd") == "Sonic CD")
+        #expect(Titles.clean("Final Fantasy VII Disc 1 (USA).chd") == "Final Fantasy VII")
+        #expect(Titles.clean("Final Fantasy VII - Disc 2 of 3 (USA).chd") == "Final Fantasy VII")
+        #expect(Titles.clean("Game Rev 1.nes") == "Game")
+        #expect(Titles.clean("Game Version 1.2 (USA).iso") == "Game")
+    }
+
+    @Test func recompProjectAcceptsRenamedRepoFeedAndStillRejectsForeignInjectedLinks() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lib: [String: Any] = ["installed": ["g": ["id": "g", "name": "Game", "repo": "oldowner/oldname"]]]
+        let libURL = dir.appendingPathComponent("library.json")
+        try JSONSerialization.data(withJSONObject: lib).write(to: libURL)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-10)], ofItemAtPath: libURL.path)
+
+        let renamedFeed = """
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <link rel="alternate" type="text/html" href="https://github.com/newowner/newname/releases"/>
+          <entry>
+            <title>v2.0.0</title>
+            <updated>2026-02-01T00:00:00Z</updated>
+            <link rel="alternate" href="https://github.com/newowner/newname/releases/tag/v2.0.0"/>
+            <content type="html">&lt;p&gt;Moved repo&lt;/p&gt;</content>
+          </entry>
+          <entry>
+            <title>Injected phish</title>
+            <updated>2026-02-02T00:00:00Z</updated>
+            <link rel="alternate" href="https://github.com/evil/phish/releases/tag/v9.9.9"/>
+            <content type="html">&lt;p&gt;Bad&lt;/p&gt;</content>
+          </entry>
+        </feed>
+        """
+        let transport = FakeTransport { url in
+            if url.absoluteString.hasSuffix("releases.atom") { return (Data(renamedFeed.utf8), 200) }
+            return (Data(), 404)
+        }
+        let about = await RecompProject.about(dataDirectory: dir, gameID: "g", cache: nil, transport: transport, fetch: true)
+        #expect(about.updates.count == 1)
+        #expect(about.updates[0].url == "https://github.com/newowner/newname/releases/tag/v2.0.0")
+    }
+
+    @Test func unquotedWindowsCmdWithBatArgumentIsNotTreatedAsBareExecutable() {
+        let parsed = EmulatorLaunch.parse(
+            exe: #"C:\Windows\System32\cmd.exe /c C:\EmuDeck\retroarch.bat"#,
+            launchOptions: "",
+            backslashEscapes: false
+        )
+        // Tokenized rather than treated as a single exe path ending in .bat (no -Command/-File so returns nil, not .retroarch).
+        #expect(parsed == nil)
+        let bare = EmulatorLaunch.parse(
+            exe: #"C:\Program Files\RetroArch\retroarch.exe"#,
+            launchOptions: #"-L "C:\cores\snes9x_libretro.dll" "D:\ROMs\SMW.sfc""#,
+            backslashEscapes: false
+        )
+        #expect(bare?.emulator == .retroarch && bare?.romPath == #"D:\ROMs\SMW.sfc"#)
+    }
+
+    @Test func zipContainingUnhashableDiscFormatDoesNotFallbackToArcade() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = dir.appendingPathComponent("psp.zip")
+        try makeZip([("Game.cso", Data(repeating: 0x11, count: 256))]).write(to: archive)
+        #expect(RomHasher().allFingerprints(romPath: archive.path).isEmpty)
+    }
+
+    @Test func uninstallerRemovesRotatedLogBackupToo() throws {
+        let root = tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = root.appendingPathComponent("data")
+        let log = root.appendingPathComponent("steam-retroachievements.log")
+        let oldLog = log.appendingPathExtension("old")
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        try Data("cur".utf8).write(to: log)
+        try Data("old".utf8).write(to: oldLog)
+
+        try Uninstaller.run(UninstallPaths(dataDir: data, log: log, app: nil), deleteCredentials: {}, disableLogin: {})
+        #expect(!FileManager.default.fileExists(atPath: data.path))
+        #expect(!FileManager.default.fileExists(atPath: log.path))
+        #expect(!FileManager.default.fileExists(atPath: oldLog.path))
+    }
+
     // Minimal uncompressed ZIP builder for archive tests.
     private func makeZip(_ entries: [(String, Data)]) -> Data {
         func le16(_ v: UInt16) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8)] }
