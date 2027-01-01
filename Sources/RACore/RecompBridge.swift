@@ -3,7 +3,7 @@ import Foundation
 extension BridgeHandler {
     struct RecompOptions: Encodable { var path: String }
     struct LocalPoll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
-    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: String; var minutes, lastPlayed: Int? }
+    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: String; var minutes, lastPlayed: Int?; var trophies: Bool? = nil }
     struct RecompNameRow: Encodable, Equatable { var appid: UInt32; var gameName, recompName, cleanName: String }
 
     func isRecomp(_ shortcut: ShortcutInfo) -> Bool {
@@ -218,7 +218,8 @@ extension BridgeHandler {
                 guard panel.state != "error" else { continue }
                 let played = await RecompProject.played(dataDirectory: provider.dataDirectory, gameID: provider.gameID)
                 counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: "recomp",
-                                            minutes: played.minutes, lastPlayed: played.last))
+                                            minutes: played.minutes, lastPlayed: played.last,
+                                            trophies: panel.achievements.contains { $0.grade != nil } ? true : nil))
             }
         }
         return counts

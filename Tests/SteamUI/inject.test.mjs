@@ -242,6 +242,71 @@ test("PS3 games read like Steam's own only when that's switched on", async () =>
   assert.ok(!on.hasTrophies(p) && on.trophyCSS() === "");
 });
 
+test("PS3 recomps show trophies only when that's switched on, independent of RPCS3", async () => {
+  const recompPanel = () => ({
+    state: "matched", provider: "recomp",
+    game: { localID: "recomp:ps3g", title: "PS3 Recomp", consoleName: "PlayStation 3", details: [{ label: "Console", value: "PlayStation 3" }] },
+    summary: { text: "You've unlocked 1/2 (50%)", pointsText: "5 / 30 points", hardcoreText: "1 Ranked", percent: 50 },
+    achievements: [
+      { localID: "recomp:ps3g:1", title: "First", description: "Beat stage 1.", grade: "Bronze", points: 5, unlocked: true, hardcore: true, badgeURL: "", icon: "trophy" },
+      { localID: "recomp:ps3g:2", title: "Final", description: "Beat the game.", grade: "Gold", points: 25, unlocked: false, hardcore: false, badgeURL: "", icon: "trophy" },
+    ],
+    subsets: [{
+      state: "matched", provider: "recomp",
+      game: { localID: "recomp:ps3g:bonus", title: "PS3 Recomp [Subset - Bonus]" },
+      achievements: [{ localID: "recomp:ps3g:3", title: "Bonus", description: "Extra.", grade: "Silver", points: 10, unlocked: false, hardcore: false, badgeURL: "", icon: "trophy" }],
+    }],
+  });
+  const rpcs3Panel = () => ({
+    state: "matched", provider: "rpcs3",
+    game: { localID: "ps3:NPUB", title: "PS3 Disc", consoleName: "PlayStation 3", details: [] },
+    summary: { text: "1/2 trophies (50%)", percent: 50 },
+    achievements: [
+      { localID: "ps3:NPUB:0", title: "T1", description: "Desc 1.", grade: "Gold", unlocked: true, badgeURL: "" },
+      { localID: "ps3:NPUB:1", title: "T2", description: "Desc 2.", grade: "Bronze", unlocked: false, badgeURL: "" },
+    ],
+  });
+  const schemaOf = (c, p) => c.seedOf(1, p, "76561198")[0][1].groups[0].achievements;
+
+  // Off (default): grades stripped on main & bonus, points kept.
+  const off = client(), rOff = await off.dressIcons(recompPanel());
+  assert.equal(rOff.achievements[0].grade, undefined);
+  assert.equal(rOff.subsets[0].achievements[0].grade, undefined);
+  assert.equal(off.hasTrophies(rOff), false);
+  assert.equal(off.describe(rOff.achievements[0]), "Beat stage 1. (5 points)");
+  assert.ok(!schemaOf(off, rOff)[0].icon_achieved.includes("#bronze"));
+
+  // On: trophies shown for recomp, no points, fragments added.
+  const on = client(new Map([["sra-recomp-trophies", "1"]])), rOn = await on.dressIcons(recompPanel());
+  assert.equal(rOn.achievements[0].grade, "Bronze");
+  assert.equal(rOn.subsets[0].achievements[0].grade, "Silver");
+  assert.equal(on.hasTrophies(rOn), true);
+  assert.equal(on.describe(rOn.achievements[0]), "Beat stage 1.");
+  assert.ok(schemaOf(on, rOn)[0].icon_achieved.endsWith("#bronze"));
+  assert.ok(schemaOf(on, rOn)[1].icon_unachieved.endsWith("#gold"));
+  assert.ok(on.trophyCSS().includes("#platinum"));
+
+  // All 4 combinations of (sra-ps3-steam-style, sra-recomp-trophies) are independent.
+  const combos = [
+    [false, false, true, false, true],
+    [true, false, false, false, false],
+    [false, true, true, true, true],
+    [true, true, false, true, true],
+  ];
+  for (const [steamOn, recompOn, wantPS3, wantRecomp, wantCSS] of combos) {
+    const store = new Map();
+    if (steamOn) store.set("sra-ps3-steam-style", "1");
+    if (recompOn) store.set("sra-recomp-trophies", "1");
+    const c = client(store);
+    const pPS3 = await c.dressIcons(rpcs3Panel()), pRecomp = await c.dressIcons(recompPanel());
+    assert.equal(c.hasTrophies(pPS3), wantPS3);
+    assert.equal(c.hasTrophies(pRecomp), wantRecomp);
+    assert.equal(c.trophyCSS().includes("#platinum"), wantCSS);
+    assert.equal(schemaOf(c, pPS3)[0].icon_achieved.endsWith("#gold"), wantPS3);
+    assert.equal(schemaOf(c, pRecomp)[0].icon_achieved.endsWith("#bronze"), wantRecomp);
+  }
+});
+
 function makeDoc(opts = {}) {
   const sent = [];
   const makeNode = (tag) => {

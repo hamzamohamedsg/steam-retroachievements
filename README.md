@@ -42,7 +42,7 @@ You play your retro games through Steam, but their achievements live on a websit
 
 | In-game menu: Achievements | In-game menu: Subsets |
 |---|---|
-| ![The in-game menu's Achievements page in Game Mode, with unlock dates and rarity](docs/screenshots/game-mode-achievements.png) | ![The same page switched to a subset's achievements with the icons next to Search](docs/screenshots/game-mode-subset.png) |
+| ![The in-game menu's Achievements page in Game Mode, with unlock dates and rarity](docs/screenshots/game-mode-achievements.png) | ![The same page switched to a subset's achievements with the icons above the list, here a recompiled game's bonus trophies (example progress)](docs/screenshots/game-mode-subset.png) |
 
 ---
 
@@ -170,6 +170,8 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 
 [RecompLauncher](https://recomplauncher.com) installs recompiled and decompiled console games and has its own achievements for many of them. The app reads the ones you've earned and shows them on the game's page, in the activity feed, on Steam's achievements page, in the overlay and in Big Picture. This works without signing in to RetroAchievements.
 
+![A recompiled PS3 game's page in Steam, with its achievements shown as bronze, silver and gold trophies, its bonus set under Subsets and links to the project (example progress)](docs/screenshots/recomp-trophies.png)
+
 **Setting up**
 
 1. Sign in to RecompLauncher, then play the game once from it or open its Achievements tab. That's when it loads the game's achievements.
@@ -179,6 +181,7 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 
 - **Read-only:** the app never changes RecompLauncher's files or your achievements, and never contacts its website.
 - **Game names:** games are named after the original game rather than the recomp project. When RecompLauncher doesn't list it, the app asks GitHub for the project's description once per game and remembers it for 30 days. Turn on **Use the recomps’ own names** in Settings to switch back.
+- **PS3 trophies:** turn on **Show PS3 games’ achievements as trophies** in **Settings → RecompLauncher**, and recompiled PS3 games show bronze, silver and gold trophies, with a Platinum for a complete game, like RPCS3 games do. It's off at first.
 - **Ranked and Casual** are RecompLauncher's versions of hardcore and softcore. Both count toward your progress; the page also says how many are Ranked.
 - **Bonus achievements** are a subset, like RetroAchievements' subsets: their icon on the game's page opens them on Steam's achievements page, where the icons above the list switch between them and the game. They don't count toward the game's 100%.
 - **Progress** toward locked achievements shows on the hover card, in Big Picture and on Steam's achievements page when RecompLauncher tracks it.

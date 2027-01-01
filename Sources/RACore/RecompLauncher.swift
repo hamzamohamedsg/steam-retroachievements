@@ -89,6 +89,16 @@ enum RecompLauncher {
         }
     }
 
+    static func trophyGrade(points: Int?, gamerscore: Int?) -> String {
+        if let p = points {
+            return p >= 25 ? "Gold" : p >= 10 ? "Silver" : "Bronze"
+        }
+        if let g = gamerscore {
+            return g > 30 ? "Gold" : g > 10 ? "Silver" : "Bronze"
+        }
+        return "Bronze"
+    }
+
     static func gameURL(_ id: String) -> String {
         let base = id.components(separatedBy: "--").first ?? id
         guard !id.hasPrefix("local-"), !id.hasPrefix("own-"), !base.hasPrefix("local-"), !base.hasPrefix("own-"),
@@ -460,6 +470,53 @@ enum RecompLauncher {
             }
         }
         return names
+    }
+
+    private final class OriginCache: @unchecked Sendable {
+        struct Entry { var modified: Date?; var size: UInt64?; var origins: [String: String] }
+        private let lock = NSLock()
+        private var byPath = [String: Entry]()
+        func get(_ key: String, modified: Date?, size: UInt64?) -> [String: String]? {
+            lock.withLock {
+                guard let e = byPath[key], e.modified == modified, e.size == size else { return nil }
+                return e.origins
+            }
+        }
+        func set(_ key: String, modified: Date?, size: UInt64?, origins: [String: String]) {
+            lock.withLock { byPath[key] = Entry(modified: modified, size: size, origins: origins) }
+        }
+    }
+    private static let originCache = OriginCache()
+
+    /// A game's original console from RecompLauncher's catalog, cached per file so polls never re-decode the ~22 MB file.
+    static func catalogOrigin(in dataDirectory: URL, id: String) -> String? {
+        let url = dataDirectory.appendingPathComponent("cache/pc-catalog.json")
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        let mod = attrs[.modificationDate] as? Date
+        let size = (attrs[.size] as? NSNumber)?.uint64Value
+        let key = folderKey(url)
+        let origins: [String: String]
+        if let cached = originCache.get(key, modified: mod, size: size) {
+            origins = cached
+        } else {
+            struct App: Decodable { var id, origin: String? }
+            struct Catalog: Decodable { var apps: [RecompAchievements.Soft<App>] }
+            var map = [String: String]()
+            if let data = PS3File.read(url, limit: 128 << 20),
+               let catalog = try? JSONDecoder().decode(Catalog.self, from: data) {
+                for app in catalog.apps.compactMap(\.value) {
+                    guard let appID = app.id,
+                          let origin = app.origin?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                          !origin.isEmpty else { continue }
+                    map[appID] = origin
+                }
+            }
+            originCache.set(key, modified: mod, size: size, origins: map)
+            origins = map
+        }
+        if let direct = origins[id] { return direct }
+        if let base = id.components(separatedBy: "--").first, base != id { return origins[base] }
+        return nil
     }
 
     /// Where the user keeps their own copies of games, as set in RecompLauncher.
@@ -858,6 +915,7 @@ struct RecompAchievements: LocalSource {
                 : "Sign in to RecompLauncher to earn achievements in this game."
             return p
         }
+        let isPS3 = list.console?.lowercased() == "ps3"
         let day = PanelBuilder.dayText(.current, .current)
         // RecompLauncher lists and counts bonus achievements apart: they're a subset here, like RetroAchievements' own.
         let bonus = list.achievements.contains { !$0.bonus } ? list.achievements.filter(\.bonus) : []
@@ -869,6 +927,7 @@ struct RecompAchievements: LocalSource {
                 let unlocked = info != nil
                 let date = info?.at.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 let row = PanelPayload.Row(localID: key(resolved, entry.id), title: entry.title, description: entry.description,
+                                           grade: isPS3 ? RecompLauncher.trophyGrade(points: entry.points, gamerscore: entry.gamerscore) : nil,
                                            points: RecompLauncher.points(points: entry.points, gamerscore: entry.gamerscore),
                                            badgeURL: pictures[entry.id].map(RecompPictures.dataURL) ?? "", unlocked: unlocked, hardcore: info?.ranked == true,
                                            unlockedDay: date.map(day), unlockedAt: info?.at,
@@ -949,28 +1008,32 @@ struct RecompAchievements: LocalSource {
     private func effectiveList(id: String, store: Store) -> List? {
         let base = readList(id)
         let names = store.native[id] ?? []
-        guard !names.isEmpty else { return base }
-        var list = base ?? List(source: "native", console: "x360", draft: false, achievements: [])
-        if list.achievements.isEmpty {
-            list.achievements = names.map { n in
-                var e = n
-                if e.points == nil { e.points = RecompLauncher.points(points: nil, gamerscore: n.gamerscore) }
-                return e
-            }
+        var list: List
+        if names.isEmpty {
+            guard let base else { return nil }
+            list = base
         } else {
-            let byID = Dictionary(names.map { ($0.id, $0) }) { a, _ in a }
-            list.achievements = list.achievements.map { entry in
-                var e = entry
-                if let n = byID[e.native ?? e.id] {
-                    if e.title.isEmpty { e.title = n.title }
-                    if e.description.isEmpty { e.description = n.description }
-                    if e.gamerscore == nil { e.gamerscore = n.gamerscore }
-                    if e.points == nil, n.points != nil || n.gamerscore != nil {
-                        e.points = RecompLauncher.points(points: n.points, gamerscore: n.gamerscore)
+            list = base ?? List(source: "native", console: "x360", draft: false, achievements: [])
+            if list.achievements.isEmpty {
+                list.achievements = names
+            } else {
+                let byID = Dictionary(names.map { ($0.id, $0) }) { a, _ in a }
+                list.achievements = list.achievements.map { entry in
+                    var e = entry
+                    if let n = byID[e.native ?? e.id] {
+                        if e.title.isEmpty { e.title = n.title }
+                        if e.description.isEmpty { e.description = n.description }
+                        if e.gamerscore == nil { e.gamerscore = n.gamerscore }
+                        if e.points == nil { e.points = n.points }
                     }
+                    return e
                 }
-                return e
             }
+        }
+        if list.console?.lowercased() == "x360",
+           let origin = RecompLauncher.catalogOrigin(in: dataDirectory, id: id),
+           !RecompLauncher.consoleName(origin).isEmpty {
+            list.console = origin
         }
         return list
     }

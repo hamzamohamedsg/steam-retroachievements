@@ -234,6 +234,8 @@
   // PS3 games can look like Steam's own: achievements, without the trophies' grades.
   const STEAM_STYLE_KEY = "sra-ps3-steam-style";
   let steamStyle = readSetting(STEAM_STYLE_KEY) === "1";
+  const RECOMP_TROPHIES_KEY = "sra-recomp-trophies";
+  let recompTrophies = readSetting(RECOMP_TROPHIES_KEY) === "1";
   // RecompLauncher games use the original game's name by default; this switch goes back to the recomps' own names.
   const RECOMP_NAMES_KEY = "sra-recomp-names";
   let recompOwnNames = readSetting(RECOMP_NAMES_KEY) === "1";
@@ -553,6 +555,7 @@
     }));
     else if ((isRecomp(p) || isSaga(p)) && p.achievements?.length) await Promise.all(setsOf(p).map(async (sp) => {
       const real = await Promise.all(sp.achievements.map(async (r) => {
+        if (isRecomp(p) && !recompTrophies) delete r.grade;
         let pair;
         if (r.badgeURL) {
           try {
@@ -706,7 +709,7 @@
   // picture's address says which. Steam's class names differ per bundle, so these go by the shape of its markup.
   const steamTrophy = (img) => `[data-tableindex] div:has(> div > div > ${img}) + div > span::before, div:has(> ${img}) + div > span:last-child::before`;
   let trophyIcons = TROPHIES;
-  const trophyCSS = () => steamStyle ? "" : `
+  const trophyCSS = () => steamStyle && !recompTrophies ? "" : `
   .sra-trophy, ${steamTrophy('img:is([src$="#bronze"], [src$="#silver"], [src$="#gold"], [src$="#platinum"])')} {
     content: ""; display: inline-block; width: 1.3em; height: 1.3em; margin-right: 0.4em; vertical-align: -0.3em; background: center / contain no-repeat; }
   ${Object.entries(trophyIcons).map(([grade, url]) => { const g = grade.toLowerCase(); return `.sra-trophy-${g}, ${steamTrophy(`img[src$="#${g}"]`)} { background-image: url("${url}"); }`; }).join("\n  ")}
@@ -1328,12 +1331,16 @@
   // RetroAchievements counts hardcore and softcore unlocks apart: each unlock says which.
   const isPS3 = (p) => p?.provider === "rpcs3";
   const isRecomp = (p) => p?.provider === "recomp";
-  const hasTrophies = (p) => isPS3(p) && !steamStyle;
+  const hasTrophies = (p) => (isPS3(p) && !steamStyle) || (isRecomp(p) && recompTrophies && !!p.achievements?.some((r) => r.grade));
   const isSaga = (p) => p?.provider === "saga";
   const isLocal = (p) => isPS3(p) || isRecomp(p) || isSaga(p);
-  const trophy = (doc, grade, extra = "") => grade && !steamStyle && el(doc, "span", { class: `sra-trophy sra-trophy-${grade.toLowerCase()}${extra}`, role: "img", "aria-label": `${grade} trophy` });
+  const showGrade = (r) => !!r?.grade && (r.localID?.startsWith("recomp:") ? recompTrophies : !steamStyle);
+  const trophy = (doc, item, extra = "") => {
+    const grade = typeof item === "string" ? item : showGrade(item) && item.grade;
+    return grade && el(doc, "span", { class: `sra-trophy sra-trophy-${grade.toLowerCase()}${extra}`, role: "img", "aria-label": `${grade} trophy` });
+  };
   const rowKey = (r) => r.localID ?? r.id;
-  const mode = (r) => r?.localID?.startsWith("saga:") ? null : r?.grade ? r.group : r?.unlocked && r.hardcore !== undefined ? (r.localID?.startsWith("recomp:") ? (r.hardcore ? "Ranked" : "Casual") : (r.hardcore ? "Hardcore" : "Softcore")) : null;
+  const mode = (r) => r?.localID?.startsWith("saga:") ? null : r?.grade && !r.localID?.startsWith("recomp:") ? r.group : r?.unlocked && r.hardcore !== undefined ? (r.localID?.startsWith("recomp:") ? (r.hardcore ? "Ranked" : "Casual") : (r.hardcore ? "Hardcore" : "Softcore")) : null;
   // Gold is Steam's sign for an unlock under 10% of players have, not RetroAchievements' for hardcore. Unknown shares get none.
   const rare = (r) => !!r?.unlocked && r.rarity != null && r.rarity < 10;
   // An icon as Steam draws it: with the light rays behind it when it's rare, standing still, as a set can have dozens.
@@ -1377,7 +1384,7 @@
   const showCard = (doc, target, row) => {
     hideCard();
     const A = K.ach(), I = K.icon(), H = K.hover(), B = K.hoverBg();
-    const points = row.hidden ? null : row.localID?.startsWith("saga:") ? String(row.points) + "G" : row.grade ? row.group : [`${row.points} points`, mode(row)].filter(Boolean).join(" · ");
+    const points = row.hidden ? null : row.localID?.startsWith("saga:") ? String(row.points) + "G" : row.grade ? mode(row) : [`${row.points} points`, mode(row)].filter(Boolean).join(" · ");
     // As on Steam's own card.
     const date = row.unlockedAt && "Unlocked on " + new Date(row.unlockedAt * 1000).toLocaleDateString(window.LocalizationManager?.GetPreferredLocales?.(),
       { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "numeric" });
@@ -1386,7 +1393,7 @@
         el(doc, "div", { class: c(B, "Background") }, el(doc, "div", { class: c(B, "BlurContainer") }, !row.hidden && el(doc, "img", { src: row.badgeURL, alt: "" }))),
         el(doc, "div", { class: c(A, "TopSection") },
           el(doc, "div", { class: c(I, "AchievementIconWrapper") + " " + c(A, "TopSectionAchievementIcon", "Icon") + rareIn(row, I) }, iconIn(doc, row, I)),
-          el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, row.title), el(doc, "div", { class: c(A, "Desc") }, missableTag(doc, row), trophy(doc, row.grade), row.description), progressRow(doc, row))),
+          el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, row.title), el(doc, "div", { class: c(A, "Desc") }, missableTag(doc, row), trophy(doc, row), row.description), progressRow(doc, row))),
         (date || points || row.rarityText) && el(doc, "div", { class: c(A, "Unlocked") }, date && el(doc, "div", {}, date),
           points && el(doc, "div", {}, points), row.rarityText && el(doc, "div", {}, row.rarityText)))));
     hoverCard = el(doc, "div", { class: c(H, "HoverPositionOuter"), popover: "manual" }, pos);
@@ -1530,7 +1537,7 @@
     if (unlocked.length) {
       const r = unlocked[0];  // most recent first (PanelBuilder sorts)
       rows.push(el(doc, "div", { class: c(A, "Featured", "RightAchievementSection") + " Panel" }, iconOf(doc, r, c(A, "Icon")),
-        el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, r.title), el(doc, "div", { class: c(A, "Desc") }, r.grade ? [trophy(doc, r.grade), describe(r)] : r.description))));
+        el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, r.title), el(doc, "div", { class: c(A, "Desc") }, r.grade ? [trophy(doc, r), describe(r)] : r.description))));
     }
     if (unlocked.length > 1) rows.push(iconRow(doc, unlocked.slice(1)));
     if (locked.length) rows.push(labelled(hasTrophies(p) ? "Locked Trophies" : "Locked Achievements", iconRow(doc, locked), unlocked.length > 0));
@@ -1570,7 +1577,7 @@
           !isLocal(p) && !library.games.has(current.appid) && el(doc, "button", { class: "sra-link", onclick: () => openChooser(p.consoleId) }, "Wrong game?"),
           !current.bpm && !library.games.has(current.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork")),
         p.updatedText && el(doc, "div", { class: "sra-muted" }, p.updatedText)),
-      el(doc, "div", { class: c(N, "Stats", "SectionContainer") }, g.details.map((d) => row(d.label, d.value)), p.summary && !isPS3(p) && row("Points", pointsText(p)),
+      el(doc, "div", { class: c(N, "Stats", "SectionContainer") }, g.details.map((d) => row(d.label, d.value)), p.summary && !isPS3(p) && !hasTrophies(p) && row("Points", pointsText(p)),
         isRecomp(p) && current.recomp?.about?.version && row("Version", current.recomp.about.version),
         isRecomp(p) && current.recomp?.about?.name && row("Port", current.recomp.about.name)))));
     const buttons = bars.map((bar) => {
@@ -1711,7 +1718,7 @@
     for (const n of item.closest(".sra-carousel").querySelectorAll(".sra-item")) { n.classList.remove(...c(A, "Detailed").split(" ").filter(Boolean)); n.querySelector(".sra-card")?.remove(); }
     item.classList.add(...c(A, "Detailed").split(" ").filter(Boolean));
     item.append(el(item.ownerDocument, "div", { class: c(A, "AchivementCarouselItemDetails") + " sra-card" }, el(item.ownerDocument, "div", { class: c(A, "Name") }, r.title),
-      el(item.ownerDocument, "div", { class: c(A, "Description") }, missableTag(item.ownerDocument, r), trophy(item.ownerDocument, r.grade), r.description), progressRow(item.ownerDocument, r), el(item.ownerDocument, "div", { class: c(A, "Achieved") }, [mode(r), r.rarityText].filter(Boolean).join(" · "))));
+      el(item.ownerDocument, "div", { class: c(A, "Description") }, missableTag(item.ownerDocument, r), trophy(item.ownerDocument, r), r.description), progressRow(item.ownerDocument, r), el(item.ownerDocument, "div", { class: c(A, "Achieved") }, [mode(r), r.rarityText].filter(Boolean).join(" · "))));
   };
   const carouselItem = (doc, r, open, big, url) => {
     const A = K.ach(), I = K.icon();
@@ -1861,7 +1868,7 @@
     const item = (r, url, open) => Object.assign(el(doc, "div", { class: c(ACT, "PrimaryAchievement") + " " + c(A, "Achieved", "Featured") + (bpm ? " Panel Focusable sra-item" : " Panel sra-stat"),
         tabindex: bpm ? "0" : undefined, onclick: (bpm || isLocal(p)) && open ? open : () => openRA(url), onfocus: (e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) },
       el(doc, "div", { class: c(A, "AchievementHoverContainer") + " Panel" }, el(doc, "div", { class: c(I, "AchievementIconWrapper") + " " + c(A, "Icon") + rareIn(r, I) }, r.badgeURL && iconIn(doc, r, I))),
-      el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, r.title), el(doc, "div", { class: c(A, "Desc") }, r.grade ? [trophy(doc, r.grade), describe(r)] : r.description))),
+      el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, r.title), el(doc, "div", { class: c(A, "Desc") }, r.grade ? [trophy(doc, r), describe(r)] : r.description))),
     open ? { sraURL: url } : { sraKey: url, sraActions: { [BTN.OK]: isRecomp(p) ? "View on RecompLauncher" : "View on RetroAchievements" } });
     const items = (nodes) => bpm ? carousel(doc, nodes, c(ACT, "ActivityAchievementUnlocked"))
       : el(doc, "div", { class: c(ACT, "ActivityAchievementUnlocked") + " Panel", style: "grid-template-columns: repeat(auto-fit, [col-start] minmax(49%, 260px) [col-end])" },
@@ -2106,10 +2113,12 @@
     const notice = box.previousElementSibling;
     if (notice) { notice.style.display = "none"; notice.setAttribute("data-sra-hid", ""); }
     const g = p.game, total = p.achievements.length, points = p.achievements.reduce((n, r) => n + r.points, 0), subsets = p.subsets?.length ?? 0;
-    const about = isPS3(p) ? p.summary?.text ?? p.message : [total ? `${num(total)} achievement${total === 1 ? "" : "s"} worth ${num(points)} points${isRecomp(p) ? "" : " on RetroAchievements"}${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.` : p.message,
-      g.players && `${num(g.players)} player${g.players === 1 ? " has" : "s have"} played this ${g.consoleName} game there.`].filter(Boolean).join(" ");
+    const about = isPS3(p) ? p.summary?.text ?? p.message
+      : hasTrophies(p) ? `${num(total)} ${total === 1 ? "trophy" : "trophies"}${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.`
+      : [total ? `${num(total)} achievement${total === 1 ? "" : "s"} worth ${num(points)} points${isRecomp(p) ? "" : " on RetroAchievements"}${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.` : p.message,
+        g.players && `${num(g.players)} player${g.players === 1 ? " has" : "s have"} played this ${g.consoleName} game there.`].filter(Boolean).join(" ");
     const rows = isLocal(p) ? g.details.slice() : ["Developer", "Publisher", "Console", "Genre", "Released"].map((label) => g.details.find((d) => d.label === label)).filter(Boolean);
-    if (p.summary && !isPS3(p)) rows.push({ label: "Points", value: pointsText(p) });
+    if (p.summary && !isPS3(p) && !hasTrophies(p)) rows.push({ label: "Points", value: pointsText(p) });
     if (isRecomp(p)) {
       if (current.recomp?.about?.version) rows.push({ label: "Version", value: current.recomp.about.version });
       if (current.recomp?.about?.name) rows.push({ label: "Port", value: current.recomp.about.name });
@@ -3128,6 +3137,9 @@
     return Object.fromEntries(await Promise.all(Object.keys(TROPHIES).map(icon)));
   };
   // Off, without firmware, or with one that can't be read: the drawn ones.
+  const refreshCSS = () => {
+    for (const doc of [steamUI.doc(), ...overlayDocs()]) { const s = doc?.querySelector("style[data-sra]"); if (s) s.textContent = cssText(); }
+  };
   let iconsAsked = 0;  // reading them takes a moment: an answer from before the switch was flipped again is dropped
   const loadTrophyIcons = async () => {
     const asked = ++iconsAsked;
@@ -3137,20 +3149,23 @@
     const icons = file ? await firmwareIcons(file).catch((e) => { log("error", `trophy icons: ${e?.message ?? e}`); return TROPHIES; }) : TROPHIES;
     if (disposed || asked !== iconsAsked) return;
     trophyIcons = icons;
-    for (const doc of [steamUI.doc(), ...overlayDocs()]) { const s = doc?.querySelector("style[data-sra]"); if (s) s.textContent = cssText(); }
+    refreshCSS();
   };
-  // RPCS3, its folder or its user is another one now: everything read from it is read again.
+  // RPCS3, its folder or its user is another one now, or a trophy-style switch flipped: refresh that provider's data.
   let ps3Setup = 0;  // which one an answer is about
-  const ps3Changed = async () => {
-    ps3Setup++;
-    for (const [id, v] of [...seeded]) if (isPS3(v.payload)) feedSteam(id, null);
-    for (const [id, session] of sessions) if (session.ps3) sessions.delete(id);
-    for (const id of ps3Games) forgetProgress(id);
-    ps3Games.clear();
-    pages.clear();
-    if (current && (!current.payload || isPS3(current.payload))) { removePanel(); startOver({ ps3: null }); }  // one that's still loading could be a PS3 game's
-    else if (current) pages.set(current.appid, current);
-    loadTrophyIcons().catch((e) => log("error", `trophy icons: ${e?.message ?? e}`));
+  const ps3Changed = async (which = "rpcs3") => {
+    const rpcs3 = which === "rpcs3", match = rpcs3 ? isPS3 : isRecomp;
+    if (rpcs3) ps3Setup++;
+    for (const [id, v] of [...seeded]) if (match(v.payload)) feedSteam(id, null);
+    if (rpcs3) {
+      for (const [id, session] of sessions) if (session.ps3) sessions.delete(id);
+      for (const id of ps3Games) forgetProgress(id);
+      ps3Games.clear();
+    }
+    for (const [id, page] of [...pages]) if (!page.payload || match(page.payload)) pages.delete(id);
+    if (current && (!current.payload || match(current.payload))) { removePanel(); startOver(rpcs3 ? { ps3: null } : {}); }  // one that's still loading could be theirs
+    refreshCSS();
+    if (rpcs3) loadTrophyIcons().catch((e) => log("error", `trophy icons: ${e?.message ?? e}`));
     await syncLocal(await listShortcuts());
   };
 
@@ -3421,7 +3436,7 @@
           draw();
         } });
         style.checked = steamStyle;
-        section("ps3", "PlayStation 3", [ps, steamStyle], [head(doc, "PlayStation 3 trophies"),
+        section("ps3", "PlayStation 3", [ps, steamStyle, recompTrophies], [head(doc, "PlayStation 3 trophies"),
           el(doc, "div", { class: "sra-muted" }, "Read locally from RPCS3. No RetroAchievements account required."),
           el(doc, "div", { class: "sra-line" },
             el(doc, "div", { class: "sra-row-main" }, "RPCS3 data folder",
@@ -3434,7 +3449,7 @@
           el(doc, "label", { class: "sra-line" }, "Trophy profile", profiles),
           el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Show trophies as Steam achievements",
             el(doc, "div", { class: "sra-muted" }, "PS3 games look like your Steam games, without bronze, silver, gold and platinum.")), styleState, style),
-          ...(steamStyle ? [] : [el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Use the PS3's own trophy icons ", ...(ps.firmware ? ["Bronze", "Silver", "Gold", "Platinum"] : []).map((grade) => trophy(doc, grade)),
+          ...(steamStyle && !recompTrophies ? [] : [el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Use the PS3's own trophy icons ", ...(ps.firmware ? ["Bronze", "Silver", "Gold", "Platinum"] : []).map((grade) => trophy(doc, grade)),
             el(doc, "div", { class: "sra-muted" }, ps.firmware ? "Read from the PS3 firmware you installed in RPCS3. Off uses the app's own."
               : "Install the PS3 firmware in RPCS3 to use its trophy icons.")), iconsState, icons)]),
           ps3Error]);
@@ -3455,7 +3470,16 @@
           recompRenaming = renameRecompGames(recompOwnNames).catch((e) => log("error", `recomp names: ${e?.message ?? e}`));
         } });
         names.checked = recompOwnNames;
-        section("recomp", "RecompLauncher", [s.recomp, recompPopups, recompOwnNames], [head(doc, "RecompLauncher"),
+        const trophiesState = el(doc, "span", {}, recompTrophies ? "On" : "Off");
+        const trophies = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": "Show PS3 games’ achievements as trophies", onchange: () => {
+          recompTrophies = trophies.checked;
+          saveSetting(RECOMP_TROPHIES_KEY, recompTrophies ? "1" : null);
+          trophiesState.textContent = recompTrophies ? "On" : "Off";
+          ps3Changed("recomp").catch((e) => log("error", `recomp trophies: ${e?.message ?? e}`));
+          draw();
+        } });
+        trophies.checked = recompTrophies;
+        section("recomp", "RecompLauncher", [s.recomp, recompPopups, recompOwnNames, recompTrophies], [head(doc, "RecompLauncher"),
           el(doc, "div", { class: "sra-muted" }, "Read locally from RecompLauncher. No RetroAchievements account required."),
           el(doc, "div", { class: "sra-line" },
             el(doc, "div", { class: "sra-row-main" }, "RecompLauncher data folder",
@@ -3463,7 +3487,9 @@
           el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Show unlocks as Steam pop-ups",
             el(doc, "div", { class: "sra-muted" }, "RecompLauncher shows its own as well.")), popupsState, popups),
           el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Use the recomps’ own names",
-            el(doc, "div", { class: "sra-muted" }, "For example Super Odyssey PC Recomp instead of Super Mario Odyssey.")), namesState, names)]);
+            el(doc, "div", { class: "sra-muted" }, "For example Super Odyssey PC Recomp instead of Super Mario Odyssey.")), namesState, names),
+          el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Show PS3 games’ achievements as trophies",
+            el(doc, "div", { class: "sra-muted" }, "With bronze, silver, gold and platinum, like RPCS3 games. They’re called trophies too.")), trophiesState, trophies)]);
       }
       const switchError = el(doc, "div", { class: "sra-error", role: "alert" });
       const appSwitch = (title, method, on, detail) => {
@@ -4212,7 +4238,7 @@
   // A matched game's achievements go into Steam's own stores too, so Steam draws them like a Steam game's: its achievements
   // page, the overlay's Achievements button and window, the play bar's count (docs/steam-internals.md Q16, Q20).
   const steamAchievements = new Map();  // appid → details.achievements (the main set): what the overlay and Game Mode menus check
-  const describe = (r) => r.localID?.startsWith("saga:") ? r.description + " (" + r.points + "G)" : r.hidden ? r.description : r.grade ? [r.group, r.description].filter(Boolean).join(" · ") : `${r.missable ? "Missable: " : ""}${r.description} (${r.points} ${r.points === 1 ? "point" : "points"})`;
+  const describe = (r) => r.localID?.startsWith("saga:") ? r.description + " (" + r.points + "G)" : r.hidden ? r.description : r.grade ? [r.group, (r.missable ? "Missable: " : "") + r.description].filter(Boolean).join(" · ") : `${r.missable ? "Missable: " : ""}${r.description} (${r.points} ${r.points === 1 ? "point" : "points"})`;
   const toRows = (sp) => sp?.state !== "matched" ? [] : sp.achievements.map((r) => ({ strID: String(rowKey(r)), strName: r.title, strDescription: describe(r),
     bAchieved: r.unlocked, rtUnlocked: r.unlockedAt ?? 0, strImage: r.badgeURL, bHidden: !!r.hidden,
     flMinProgress: 0, flCurrentProgress: progOf(r)?.value ?? 0, flMaxProgress: progOf(r)?.target ?? 0, flAchieved: r.rarity ?? (isLocal(sp) ? undefined : 0) }));
@@ -4222,8 +4248,10 @@
   const seedOf = (appid, p, steamid, set = p) => {
     const rows = set.achievements, key = ["achievements", appid], done = earnedIn(set), complete = done > 0 && done === rows.length;
     // A trophy's grade goes the same way, for the icon before its description.
-    const icon = (r, locked) => r.grade ? `${(!locked && r.colour) || r.badgeURL}#${r.grade.toLowerCase()}`
-      : ((isRecomp(p) || isSaga(p)) ? (locked ? r.lockedURL : r.colour) : r.badgeURL.replace(/(_lock)?\.png$/, locked ? "_lock.png" : ".png"));
+    const baseIcon = (r, locked) => (isRecomp(p) || isSaga(p)) ? (locked ? r.lockedURL : r.colour)
+      : isPS3(p) ? ((!locked && r.colour) || r.badgeURL)
+      : r.badgeURL.replace(/(_lock)?\.png$/, locked ? "_lock.png" : ".png");
+    const icon = (r, locked) => showGrade(r) ? `${baseIcon(r, locked)}#${r.grade.toLowerCase()}` : baseIcon(r, locked);
     const schema = { appid, language: "english", schema_hash: 1, schema_version: 1, groups: [{
         id: 0, name: "", archived: false, ispublic: true, developeronly: false, dlcappid: 0, order: 0,
         achievements: rows.map((r) => [r.secret ?? r, !!r.hidden]).map(([r, hidden]) => ({ internal_key: rowKey(r), api_name: String(rowKey(r)), name: r.title, description: describe(r), hidden, archived: false,
@@ -4306,7 +4334,7 @@
     steamAchievements.set(appid, { nTotal: main.length, nAchieved: achieved.length, vecHighlight: achieved, vecUnachieved: unachieved, vecAchievedHidden: hidden });
     applyDetails(appid);
     if (main.length) {
-      setProgress(appid, { unlocked: achieved.length, total: main.length, ps3: isPS3(p), local: isLocal(p) });
+      setProgress(appid, { unlocked: achieved.length, total: main.length, ps3: hasTrophies(p), local: isLocal(p) });
       for (const [doc, m] of [...setMounts]) if (m.appid === appid) ensureSets(doc, appid, m.pad);
       for (const { doc, appid: id, pad } of activeAchPages()) if (id === appid && !setMounts.has(doc)) ensureSets(doc, id, pad);
     } else { steamAchievements.delete(appid); forgetProgress(appid); }
@@ -4374,7 +4402,7 @@
       if (disposed || (r.provider === "rpcs3" && setup !== ps3Setup)) continue;
       const ps3 = r.provider === "rpcs3";
       if (ps3) ps3Games.add(r.appid);
-      if (r.total) setProgress(r.appid, { ...r, ps3, local: true }); else forgetProgress(r.appid);
+      if (r.total) setProgress(r.appid, { ...r, ps3: (ps3 && !steamStyle) || (r.provider === "recomp" && recompTrophies && !!r.trophies), local: true }); else forgetProgress(r.appid);
       if (r.lastPlayed) {
         playtimes.set(r.appid, { appid: r.appid, minutes: r.minutes ?? 0, lastPlayed: r.lastPlayed, twoWeeks: 0, total: r.total, unlocked: r.unlocked, local: true });
         applyOverview(appStore.GetAppOverviewByAppID(r.appid));
@@ -5129,7 +5157,7 @@
       const key = r.localID + ":" + r.unlockedAt;
       if (toasted.has(key)) continue;
       toasted.add(key);
-      toast(appid, { id: r.localID, title: r.title, description: describe(r), image: r.grade && !steamStyle ? await toastPicture(r).catch(() => r.badgeURL) : r.colour || r.badgeURL, date: r.unlockedAt, rarity: r.rarity });
+      toast(appid, { id: r.localID, title: r.title, description: describe(r), image: showGrade(r) ? await toastPicture(r).catch(() => r.badgeURL) : r.colour || r.badgeURL, date: r.unlockedAt, rarity: r.rarity });
     }
   };
   // Once a game was closed, and its files were saved: an unlock earned right before quitting counts too.

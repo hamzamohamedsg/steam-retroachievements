@@ -845,7 +845,9 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: linuxExe)
     let linuxFound = RecompLauncher.detectLinux(home: home.path, env: ["PATH": binDir.path], systemDirectories: [],
                                                 optDirectory: home.appendingPathComponent("empty-opt"), flatpakRoots: flatpakRoots)
+    #if !os(Windows)  // a Linux PATH is split at ":", which cuts a Windows folder after its drive letter
     #expect(linuxFound.contains { $0.target == .program(linuxExe) })
+    #endif
     #expect(linuxFound.contains { $0.target == .flatpak(fpAppID) && $0.dataDirectory.path == fpData.path })
 
     // Windows detector finds %LOCALAPPDATA%\RecompLauncher\recomplauncher.exe.
@@ -1411,4 +1413,84 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     #expect(decoded[1]["recompName"] as? String == "Super Odyssey PC Recomp")
     #expect(decoded[1]["cleanName"] as? String == "Super Odyssey")
     #expect(transport.urls.count == 1)
+}
+
+@Test func recompPS3CatalogOriginAndTrophyGrades() throws {
+    let data = tempDir()
+    defer { try? FileManager.default.removeItem(at: data) }
+    try writeJSON(["apps": [
+        ["id": "ps3-game", "origin": "ps3"],
+        ["id": "ps3-pack", "origin": "ps3"],
+        ["id": "ps3-native", "origin": "ps3"],
+        ["id": "xbox-game", "origin": "x360"],
+        ["id": "switch-game", "origin": "ps3"],
+        ["id": "mystery-game", "origin": "notarealconsole"],
+    ]], data, "cache/pc-catalog.json")
+
+    // x360 list with ps3 catalog origin -> PlayStation 3 + Bronze/Silver/Gold on main and bonus, points kept.
+    try writeJSON(["source": "custom", "console": "x360", "achievements": [
+        ["id": 1, "title": "B", "points": 5],
+        ["id": 2, "title": "S", "points": 10],
+        ["id": 3, "title": "G25", "points": 25],
+        ["id": 4, "title": "G50", "points": 50],
+        ["id": 5, "title": "BonusGold", "points": 25, "bonus": true],
+        ["id": 6, "title": "BonusBronze", "points": 5, "bonus": true],
+    ]], data, "achievements/lists/ps3-game.json")
+    let ps3Prov = RecompAchievements(dataDirectory: data, gameID: "ps3-game", title: "PS3 Game")
+    let ps3Snap = try #require(ps3Prov.snapshot())
+    #expect(ps3Snap.list?.console == "ps3")
+    let ps3Panel = ps3Prov.panel(ps3Snap)
+    #expect(ps3Panel.game?.consoleName == "PlayStation 3")
+    #expect(ps3Panel.achievements.map(\.grade) == ["Bronze", "Silver", "Gold", "Gold"])
+    #expect(ps3Panel.achievements.map(\.points) == [5, 10, 25, 50])
+    #expect(ps3Panel.subsets.first?.achievements.map(\.grade) == ["Gold", "Bronze"])
+    #expect(ps3Panel.subsets.first?.achievements.map(\.points) == [25, 5])
+
+    // Pack id foo--bar falls back to foo in the catalog.
+    try writeJSON(["source": "custom", "console": "x360", "achievements": [
+        ["id": 1, "title": "PackTrophy", "points": 10],
+    ]], data, "achievements/lists/ps3-pack--part1.json")
+    let packProv = RecompAchievements(dataDirectory: data, gameID: "ps3-pack--part1", title: "Pack")
+    let packPanel = packProv.panel(packProv.snapshot())
+    #expect(packPanel.game?.consoleName == "PlayStation 3")
+    #expect(packPanel.achievements.map(\.grade) == ["Silver"])
+
+    // Gamerscore-only (native list, no points): <=10 Bronze, <=30 Silver, >30 Gold.
+    try writeJSON(["native": ["ps3-native": [
+        ["id": 1, "title": "G0", "gamerscore": 0],
+        ["id": 2, "title": "G10", "gamerscore": 10],
+        ["id": 3, "title": "G11", "gamerscore": 11],
+        ["id": 4, "title": "G30", "gamerscore": 30],
+        ["id": 5, "title": "G31", "gamerscore": 31],
+        ["id": 6, "title": "G50", "gamerscore": 50],
+    ]]], data, "achievements/store.json")
+    let nativeProv = RecompAchievements(dataDirectory: data, gameID: "ps3-native", title: "Native PS3")
+    let nativePanel = nativeProv.panel(nativeProv.snapshot())
+    #expect(nativePanel.game?.consoleName == "PlayStation 3")
+    #expect(nativePanel.achievements.map(\.grade) == ["Bronze", "Bronze", "Silver", "Silver", "Gold", "Gold"])
+
+    // Origin x360, unknown origin, and non-x360 ("switch") list keep their console and have no grades.
+    try writeJSON(["source": "custom", "console": "x360", "achievements": [["id": 1, "title": "X", "points": 25]]], data, "achievements/lists/xbox-game.json")
+    let xboxPanel = RecompAchievements(dataDirectory: data, gameID: "xbox-game", title: "Xbox").panel(RecompAchievements(dataDirectory: data, gameID: "xbox-game", title: "Xbox").snapshot())
+    #expect(xboxPanel.game?.consoleName == "Xbox 360" && xboxPanel.achievements.allSatisfy { $0.grade == nil })
+
+    try writeJSON(["source": "custom", "console": "x360", "achievements": [["id": 1, "title": "M", "points": 25]]], data, "achievements/lists/mystery-game.json")
+    let mysteryPanel = RecompAchievements(dataDirectory: data, gameID: "mystery-game", title: "Mystery").panel(RecompAchievements(dataDirectory: data, gameID: "mystery-game", title: "Mystery").snapshot())
+    #expect(mysteryPanel.game?.consoleName == "Xbox 360" && mysteryPanel.achievements.allSatisfy { $0.grade == nil })
+
+    try writeJSON(["source": "custom", "console": "switch", "achievements": [["id": 1, "title": "S", "points": 25]]], data, "achievements/lists/switch-game.json")
+    let switchPanel = RecompAchievements(dataDirectory: data, gameID: "switch-game", title: "Switch").panel(RecompAchievements(dataDirectory: data, gameID: "switch-game", title: "Switch").snapshot())
+    #expect(switchPanel.game?.consoleName == "Nintendo Switch" && switchPanel.achievements.allSatisfy { $0.grade == nil })
+
+    // Missing or damaged catalog keeps x360 and produces no grades.
+    let noCat = tempDir()
+    defer { try? FileManager.default.removeItem(at: noCat) }
+    try writeJSON(["source": "custom", "console": "x360", "achievements": [["id": 1, "title": "A", "points": 10]]], noCat, "achievements/lists/ps3-game.json")
+    let noCatProv = RecompAchievements(dataDirectory: noCat, gameID: "ps3-game", title: "NoCat")
+    let noCatPanel = noCatProv.panel(noCatProv.snapshot())
+    #expect(noCatPanel.game?.consoleName == "Xbox 360" && noCatPanel.achievements.allSatisfy { $0.grade == nil })
+
+    try writeFile(Data("{broken".utf8), noCat, "cache/pc-catalog.json")
+    let badCatPanel = noCatProv.panel(noCatProv.snapshot())
+    #expect(badCatPanel.game?.consoleName == "Xbox 360" && badCatPanel.achievements.allSatisfy { $0.grade == nil })
 }
