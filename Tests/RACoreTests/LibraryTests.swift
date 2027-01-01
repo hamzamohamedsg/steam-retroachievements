@@ -367,6 +367,15 @@ private func recentJSON(_ rows: [[String: Any]]) throws -> Data {
     #expect(uncached.urls.count == firstCount * 2)
 }
 
+/// Steam freezes for a moment each time it unpacks a huge logo, and nothing can shrink one that comes straight from the web.
+@Test func hugeLogosOfGamesNotInstalledUseTheirThumbnail() async throws {
+    for (width, height, name) in [(6406, 5101, "small"), (4139, 2112, "logo")] {
+        let logo = sgdbReply(#"{"url":"\#(sgdbCDN)/logo.png","thumb":"\#(sgdbCDN)/small.png","width":\#(width),"height":\#(height)}"#)
+        let artwork = SteamGridDB(key: "SECRET", transport: sgdbTransport(override: ["/logos/": logo]))
+        #expect(try await artwork.artURLs(title: "Chrono Trigger").logo == "\(sgdbCDN)/\(name).png")
+    }
+}
+
 private func libraryIds(played: [[String: Any]], shortcuts: [ShortcutInfo]) async throws -> Set<Int> {
     let page = try recentJSON(played)
     let transport = FakeTransport { url in url.path.hasSuffix("RecentlyPlayedGames.php") ? (page, 200) : (Data("[]".utf8), 200) }

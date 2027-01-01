@@ -180,8 +180,10 @@ public struct SteamGridDB: Sendable {
     /// The first image URL for each of the 4 library slots (grid, wide, hero, logo), without downloading images.
     public func artURLs(title: String) async throws -> ArtworkURLs {
         guard !key.isEmpty else { return ArtworkURLs() }
-        let found = try await match(title: title, includeIcon: false).images.mapValues(\.url)
-        return ArtworkURLs(grid: found["grid"], wide: found["wide"], hero: found["hero"], logo: found["logo"])
+        let images = try await match(title: title, includeIcon: false).images, found = images.mapValues(\.url)
+        // Steam freezes for a moment while it unpacks a huge one, and only saved logos can be shrunk (`smallerLogo` in inject.js).
+        let logo = images["logo"].map { ($0.width ?? 0) * ($0.height ?? 0) > 12_000_000 ? $0.thumb : $0.url }
+        return ArtworkURLs(grid: found["grid"], wide: found["wide"], hero: found["hero"], logo: logo)
     }
 
     /// `kinds`: only these; nil for all.

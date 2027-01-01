@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, boardSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -143,6 +143,41 @@ test("a bulk download cannot overwrite an icon selected while waiting", async ()
   c.artwork.noIcon.add(12);
   assert.equal((await c.autoArt(12, "Mega Man", null, ["icon"], true)).length, 0);
   assert.deepEqual(written, []);
+});
+
+// Pictures by address or base64 data: [width, height, animated].
+function artClient(pictures) {
+  const c = client(), saved = [], drawn = [], find = (src) => pictures[/base64,(.+)/.exec(src)?.[1] ?? src];
+  c.w.Image = class {
+    set src(v) {
+      const size = find(v);
+      if (size) [this.width, this.height] = size;
+      queueMicrotask(() => size ? this.onload() : this.onerror());
+    }
+  };
+  c.w.fetch = async (src) => ({ blob: async () => ({ type: "image/png", arrayBuffer: async () => find(src) }) });
+  c.w.ImageDecoder = class { constructor({ data }) { this.tracks = { ready: Promise.resolve(), selectedTrack: { animated: !!data[2] } }; } close() {} };
+  c.w.document = { createElement: () => ({ getContext: () => ({ drawImage: (_, x, y, w, h) => drawn.push([x, y, w, h]) }), toDataURL: () => "data:image/png;base64,c2hydW5r" }) };
+  c.w.SteamClient.Apps.SetCustomArtworkForApp = async (appid, data, ext, type) => { saved.push([appid, data, ext, type]); };
+  return { ...c, saved, drawn };
+}
+
+test("an oversized logo is shrunk to Steam's own size before it's saved; other pictures are saved as they are", async () => {
+  const c = artClient({ huge: [6406, 5101], small: [1600, 927], moving: [6406, 5101, true] });
+  await c.applyArt(12, { images: [["huge", "jpg", 2], ["small", "png", 2], ["broken", "png", 2], ["moving", "png", 2], ["huge", "png", 1]].map(([data, ext, assetType]) => ({ data, ext, assetType })) });
+  assert.deepEqual(c.saved.sort(), [[12, "broken", "png", 2], [12, "c2hydW5r", "png", 2], [12, "huge", "png", 1], [12, "moving", "png", 2], [12, "small", "png", 2]]);
+  assert.deepEqual(c.drawn, [[0, 0, 904, 720]]);
+});
+
+test("oversized logos that are already saved are shrunk, only for games added to Steam that still have them", async () => {
+  const c = artClient({ "/1": [5584, 2631], "/2": [1600, 927], "/3": [5584, 2631, true], "/4": [5584, 2631], "/5": [5584, 2631], "/7": [5584, 2631] });
+  // 4 is a Steam game, 5 isn't installed, 6 has no logo, and 7 gets another one meanwhile.
+  for (const appid of [1, 2, 3, 4, 5, 6, 7]) c.apps.set(appid, { appid, app_type: appid === 4 ? 1 : 1073741824 });
+  c.library.games.set(5, {});
+  let asked = 0;
+  c.w.appStore.GetCustomImageURLs = (app, type) => type !== 2 || app.appid === 6 ? [] : [app.appid === 7 && asked++ ? "/new" : `/${app.appid}`];
+  await c.fitSavedLogos();
+  assert.deepEqual(c.saved, [[1, "c2hydW5r", "png", 2]]);
 });
 
 test("overlay derives a readable aria-label when given a DOM node title", () => {
@@ -288,7 +323,8 @@ function makeDoc(opts = {}) {
         return selector.split(",").some((part) => {
           const s = part.trim();
           if (s.startsWith(".")) return classes.has(s.slice(1).replace(/\\/g, ""));
-          if (s.startsWith("[") && s.endsWith("]")) return attrs.has(s.slice(1, -1));
+          const m = /^([a-zA-Z0-9_-]*)\[([^\]=]+)(?:=([^\]]+))?\]$/.exec(s);
+          if (m) return (!m[1] || n.tagName === m[1].toUpperCase()) && (m[3] === undefined ? attrs.has(m[2]) : attrs.get(m[2]) === m[3].replace(/^["']|["']$/g, ""));
           return n.tagName === s.toUpperCase();
         });
       },
@@ -381,9 +417,13 @@ test("RecompLauncher's bonus achievements are a subset: apart from the game's co
   const text = textOf(c.achievementsSection(doc, p));
   assert.match(text, /1\/2/);
   assert.match(text, /Subsets/);
-  // Steam's page gets it as a set once something in it is unlocked, like RetroAchievements' subsets.
-  assert.equal(c.seedOf(99, p, "me")[0][1].groups.length, 1);
-  assert.deepEqual([...c.seedOf(99, await c.dressIcons(panel(true)), "me")[0][1].groups.map((g) => g.name)], ["", "Bonus subset"]);
+  // One that's started still isn't part of the game's own count, trophy or achievements page.
+  const all = await c.dressIcons(panel(true));
+  all.achievements[1].unlocked = true;
+  all.subsets[0].achievements.push(row(4, false));
+  assert.match(textOf(c.achievementsSection(doc, all)), /all achievements! 2\/2/);
+  assert.deepEqual([...c.seedOf(99, all, "me")[0][1].groups.map((g) => g.achievements.length)], [2]);
+  assert.equal(c.seedOf(99, all, "me").at(-1)[1].groups[0].is_completed, true);
   // An unlock in it pops up too.
   const update = panel(true), sent = [];
   c.w.NotificationStore = { m_nNextTestNotificationID: 1, GetNotificationTargets: () => ({ 1: { strTest: "Achievement", proto: { fromObject: (o) => { sent.push(o.achievement_id); return { serializeBinary() {} }; } } } }), OnNotification() {} };
@@ -484,6 +524,23 @@ test("progress renders in hover card, Big Picture detail, toRows, and seedOf whi
   assert.equal(schema.groups[0].achievements[1].max_progress, 0);
   assert.equal(user.achievements["recomp:1"].progress, 37);
   assert.equal(user.achievements["recomp:2"].progress, 0);
+});
+
+test("turning leaderboards off empties them everywhere, asks RetroAchievements for none, and is remembered", () => {
+  const storage = new Map(), c = client(storage), asked = [];
+  c.w.__sra_send = (raw) => asked.push(JSON.parse(raw).method);
+  const p = recompPanel(), ra = subsetFixture();
+  assert.ok(c.boardSets(p).length);
+  c.setLeaderboards(false);
+  c.setCurrent({ appid: 42, bpm: false, payload: null, lb: { sets: [{ gameId: 100, name: "Base Game", boards: [{ id: 1, title: "B" }] }] } });
+  assert.equal(c.boardSets(p).length, 0);
+  assert.equal(c.boardSets(ra).length, 0);
+  assert.equal(c.stripSets(42).length, 0);
+  assert.equal(c.stripSets(43).length, 0);
+  assert.deepEqual(asked.filter((m) => m !== "log"), []);
+  assert.equal(client(storage).boardSets(p).length, 0);
+  c.setLeaderboards(true);
+  assert.equal(c.boardSets(ra).length, 1);
 });
 
 test("boardSets, desktop section, Big Picture card, and activity feed render Recomp results with no ranks or bridge calls", async () => {
@@ -1294,15 +1351,17 @@ test("dressIcons draws real recomp pictures at 128px with grey locked copies, pi
   assert.match(dressed.achievements[1].colour, /COL:data:image\/jpeg/);
   assert.match(dressed.achievements[1].lockedURL, /LOCK:data:image\/jpeg/);
   assert.equal(dressed.achievements[1].badgeURL, dressed.achievements[1].lockedURL);
-  // Broken and empty fall back to the SVG star
-  assert.match(dressed.achievements[2].colour, /COL:data:image\/svg/);
-  assert.match(dressed.achievements[3].colour, /COL:data:image\/svg/);
+  // Broken and empty fall back to the star, a drawing used as it is: making pictures of a whole set froze Steam for half a second.
+  for (const r of dressed.achievements.slice(2)) {
+    assert.match(r.colour, /^data:image\/svg/);
+    assert.match(decodeURIComponent(r.lockedURL), /^data:image\/svg[^<]*<svg [^>]*><filter id="grey".*<g filter="url\(#grey\)" opacity="\.4">[^]*<\/g><\/svg>$/);
+  }
   // Subset 1 gets its first real picture (colour), subset 2 gets the star
   assert.match(dressed.subsets[0].game.iconURL, /COL:data:image\/jpeg/);
-  assert.match(dressed.subsets[1].game.iconURL, /COL:data:image\/svg/);
+  assert.match(dressed.subsets[1].game.iconURL, /^data:image\/svg/);
   // Nothing but the pictures, and that there are some, was added
   assert.equal(c.same(dressed, { ...raw, pictured: 3 }), true);
-  assert.ok(draws.every((d) => d.w === 128 && d.h === 128));
+  assert.ok(draws.every((d) => d.w === 128 && d.h === 128 && !d.src.startsWith("data:image/svg")));
   assert.ok(draws.some((d) => d.alpha === 0.4 && d.filter === "grayscale(1)"));
 });
 
@@ -1321,4 +1380,401 @@ test("PS3 and RetroAchievements links, hints, community, and info stay unchanged
   assert.equal(c.gameLinks(ra)[1][0], "Discussions");
   assert.equal(c.pressable(doc, "", () => {}, "https://github.com/any/repo", "x").sraActions[1], "View on RetroAchievements");
   assert.match(textOf(c.bpmCommunity(doc, ra)), /Comments on Chrono.*Rarest: 5\.0% of players have it.*Top Players/);
+});
+
+function subsetFixture({ s1Unlocked = false, s2Unlocked = false, includeUnmatched = false } = {}) {
+  const row = (id, unlocked, extra = {}) => ({ id, title: `A${id}`, description: `Desc ${id}`, points: 5, unlocked, badgeURL: `https://ra.org/${id}.png`, hardcore: false, missable: false, rarity: 25, ...(unlocked && { unlockedAt: 1756600000 }), ...extra });
+  const sub = (id, name, rows, state = "matched") => ({
+    state,
+    game: { id, title: `Mario [Subset - ${name}]`, iconURL: `https://ra.org/icon-${id}.png`, raURL: `https://retroachievements.org/game/${id}` },
+    summary: { text: `${rows.filter((r) => r.unlocked).length}/${rows.length}`, percent: 0, pointsText: "" },
+    achievements: rows,
+    subsets: [],
+  });
+  return {
+    state: "matched",
+    game: { id: 100, title: "Mario", consoleName: "NES", iconURL: "https://ra.org/icon-100.png", raURL: "https://retroachievements.org/game/100", details: [] },
+    summary: { text: "1/2 (50%)", percent: 50, pointsText: "5/10" },
+    achievements: [row(1, true), row(2, false)],
+    subsets: [
+      sub(201, "Bonus", [row(10, s1Unlocked), row(11, false)]),
+      sub(202, "Master", [row(20, s2Unlocked), row(21, false), row(22, false)]),
+      ...(includeUnmatched ? [sub(203, "Empty", [], "matched"), sub(204, "Unmatched", [row(30, false)], "unmatched")] : []),
+    ],
+  };
+}
+
+function queryStub(c) {
+  const queries = new Map();
+  const keyStr = (k) => JSON.stringify(k);
+  const qc = {
+    defaultQueryOptions: (o) => o,
+    getQueryCache: () => ({
+      build(_, opts) {
+        const k = keyStr(opts.queryKey);
+        if (!queries.has(k)) queries.set(k, { queryKey: opts.queryKey, state: { data: undefined, dataUpdatedAt: 0 }, cancel() {}, setState(s) { this.state = { ...this.state, ...s }; } });
+        return queries.get(k);
+      },
+    }),
+    removeQueries({ queryKey }) {
+      const prefix = JSON.stringify(queryKey).slice(0, -1);
+      for (const k of [...queries.keys()]) if (k.startsWith(prefix)) queries.delete(k);
+    },
+  };
+  const store = { m_mapMyAchievements: new Map(), m_mapGlobalAchievements: new Map() };
+  c.w.App = { m_CurrentUser: { strSteamID: "76561198000000001" } };
+  c.steamUI.queryClient = () => qc;
+  c.steamUI.achievementStore = () => store;
+  return { queries, store, get: (k) => queries.get(keyStr(k))?.state };
+}
+
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+test("setViews covers unstarted, started, recomp bonus sharing game.id, no subsets, PS3, and Saga", async () => {
+  const c = client();
+
+  // (i) Unstarted subsets: default is "Base Game", plus each matched subset with achievements
+  const unstarted = subsetFixture({ includeUnmatched: true });
+  const v1 = c.setViews(unstarted);
+  assert.deepEqual(plain(v1.map(({ key, label, icon, earned, total }) => ({ key, label, icon, earned, total }))), [
+    { key: "default", label: "Base Game", icon: "https://ra.org/icon-100.png", earned: 1, total: 2 },
+    { key: "set:201", label: "Bonus", icon: "https://ra.org/icon-201.png", earned: 0, total: 2 },
+    { key: "set:202", label: "Master", icon: "https://ra.org/icon-202.png", earned: 0, total: 3 },
+  ]);
+
+  // (ii) A started subset changes only its own count
+  const started = subsetFixture({ s1Unlocked: true });
+  const v2 = c.setViews(started);
+  assert.deepEqual(plain(v2.map(({ key, label, earned, total }) => ({ key, label, earned, total }))), [
+    { key: "default", label: "Base Game", earned: 1, total: 2 },
+    { key: "set:201", label: "Bonus", earned: 1, total: 2 },
+    { key: "set:202", label: "Master", earned: 0, total: 3 },
+  ]);
+
+  // (iii) Recomp bonus whose game.id equals the base game's (identified by localID)
+  const rRow = (id, unlocked) => ({ localID: `recomp:smo:${id}`, title: `R${id}`, description: "", points: 5, unlocked, badgeURL: "", hardcore: false, missable: false });
+  const recomp = await c.dressIcons(recompPanel({
+    game: { id: "smo", localID: "recomp:smo", title: "Super Mario Odyssey", iconURL: "", raURL: "https://recomplauncher.com/game/smo", details: [] },
+    achievements: [rRow(1, true), rRow(2, false)],
+    subsets: [{
+      state: "matched", provider: "recomp",
+      game: { id: "smo", localID: "recomp:smo:bonus", title: "Super Mario Odyssey [Subset - Bonus]", iconURL: "", raURL: "https://recomplauncher.com/game/smo" },
+      summary: { text: "", percent: 0, pointsText: "" },
+      achievements: [rRow(3, false), rRow(4, false)],
+      subsets: [],
+    }],
+  }));
+  c.w.appStore.m_mapApps.set(42, { appid: 42 });
+  c.w.appStore.GetIconURLForApp = (app) => `steam-icon-${app.appid}`;
+  const vRecomp = c.setViews(recomp, 42);
+  assert.equal(vRecomp.length, 2);
+  assert.equal(vRecomp[0].key, "default");
+  assert.equal(vRecomp[0].label, "Base Game");
+  assert.equal(vRecomp[0].icon, "steam-icon-42");
+  assert.equal(vRecomp[1].key, "set:recomp:smo:bonus");
+  assert.equal(vRecomp[1].label, "Bonus");
+  assert.ok(vRecomp[1].icon);
+
+  // (iv) No subsets
+  assert.deepEqual(plain(c.setViews({ ...unstarted, subsets: [] })), []);
+
+  // (v) PS3 and Saga never get views
+  assert.deepEqual(plain(c.setViews({ ...unstarted, provider: "rpcs3" })), []);
+  assert.deepEqual(plain(c.setViews({ ...unstarted, provider: "saga" })), []);
+});
+
+test("seeding a subset view isolates Steam queries without changing steamAchievements, progress, or old stores, and survives new payloads", () => {
+  const c = client(), q = queryStub(c);
+  const p1 = subsetFixture();
+  c.feedSteam(42, p1);
+
+  const snapStore = () => plain({
+    ach: c.steamAchievements.get(42),
+    prog: c.progress.get(42),
+    my: Object.keys(q.store.m_mapMyAchievements.get(42).data.achieved),
+    un: Object.keys(q.store.m_mapMyAchievements.get(42).data.unachieved),
+  });
+  const before = snapStore();
+  assert.deepEqual(plain(q.get(["achievements", 42, "schema_v2"]).data.groups.map((g) => [g.id, g.name, g.achievements.map((a) => a.internal_key)])),
+    [[0, "", [1, 2]]]);
+  const initialUpdated = q.get(["achievements", 42, "schema_v2"]).dataUpdatedAt;
+
+  // Switch to unstarted subset 201 (same payload object: feedSteam's early return must not block switching)
+  c.selectView(42, "set:201");
+  const subSchema = q.get(["achievements", 42, "schema_v2"]);
+  const subUser = q.get(["achievements", 42, "user_achievements", "76561198000000001"]);
+  assert.ok(subSchema.dataUpdatedAt > initialUpdated);
+  assert.deepEqual(plain(subSchema.data.groups.map((g) => [g.id, g.name, g.achievements.map((a) => a.internal_key)])),
+    [[0, "", [10, 11]]]);
+  assert.deepEqual(plain(Object.keys(subUser.data.achievements)), ["10", "11"]);
+  assert.equal(subUser.data.groups[0].is_achievable, true);
+  assert.equal(subUser.data.groups[0].completed_achievements, 0);
+  // Everything outside Steam's query cache is untouched
+  assert.deepEqual(snapStore(), before);
+
+  // Calling feedSteam with the same payload keeps the chosen subset view
+  c.feedSteam(42, p1);
+  assert.deepEqual(plain(q.get(["achievements", 42, "schema_v2"]).data.groups[0].achievements.map((a) => a.internal_key)), [10, 11]);
+
+  // A new payload (live unlock in subset 201) keeps subset 201 selected and updates its unlocks
+  const p2 = subsetFixture({ s1Unlocked: true });
+  c.feedSteam(42, p2);
+  assert.equal(c.selectedView.get(42), "set:201");
+  assert.equal(q.get(["achievements", 42, "user_achievements", "76561198000000001"]).data.achievements[10].unlocked, true);
+  assert.equal(q.get(["achievements", 42, "user_achievements", "76561198000000001"]).data.groups[0].completed_achievements, 1);
+  assert.deepEqual(snapStore(), before);
+
+  // A new payload where the shown subset vanished falls back to default
+  const p3 = { ...p2, subsets: [p2.subsets[1]] };
+  c.feedSteam(42, p3);
+  assert.equal(c.selectedView.has(42), false);
+  assert.deepEqual(plain(q.get(["achievements", 42, "schema_v2"]).data.groups[0].achievements.map((a) => a.internal_key)), [1, 2]);
+});
+
+test("clicking subsets opens the subset view, unmatched subsets open RA, and leaving the achievements page restores default", () => {
+  const c = client(), q = queryStub(c), { doc } = makeDoc();
+  const openedURLs = [], pushedRoutes = [];
+  c.w.__sra_send = (raw) => { const { method, params } = JSON.parse(raw); if (method === "openURL") openedURLs.push(params.url); };
+  c.w.SteamClient.URL = { ExecuteSteamURL: (u) => openedURLs.push(u) };
+  c.w.CSS = { escape: (s) => s };
+  c.steamUI.classes = () => new Proxy({}, { get: (_, k) => String(k) });
+  c.steamUI.findClass = (d, k) => d.querySelector("." + k);
+  c.apps.set(42, { appid: 42, app_type: 1073741824 });
+
+  let route = "/library/app/42";
+  c.w.g_PopupManager.GetExistingPopup = (name) => name === "SP Desktop_uid0" ? { m_popup: { document: doc } } : null;
+  c.w.MainWindowBrowserManager = {
+    get m_lastLocation() { return { pathname: route }; },
+    m_history: { push: (path) => { pushedRoutes.push(path); } },
+  };
+
+  // Build Steam's achievements page anchor DOM
+  const mountAchDOM = (targetDoc) => {
+    const col = targetDoc.createElement("div");
+    const header = targetDoc.createElement("div");
+    const heading = targetDoc.createElement("div");
+    heading.className = "SummaryHeading";
+    header.append(heading);
+    const body = targetDoc.createElement("div");
+    const sw = targetDoc.createElement("div");
+    sw.setAttribute("role", "switch");
+    body.append(sw);
+    col.append(header, body);
+    targetDoc.body.replaceChildren(col);
+    return { col, header, body };
+  };
+
+  const p = subsetFixture({ includeUnmatched: true });
+  c.setCurrent({ appid: 42, bpm: false, payload: p, lb: null });
+  c.feedSteam(42, p);
+
+  // Desktop subsetRow: matched unstarted subset opens achievements page switched to it; empty/unmatched open RA
+  const row = c.subsetRow(doc, p);
+  const icons = row.children;
+  assert.equal(icons.length, 4);
+
+  // Unmatched subset (index 3) and empty subset (index 2) open RA, never navigate
+  icons[3].click();
+  icons[2].click();
+  assert.deepEqual(openedURLs, ["https://retroachievements.org/game/204", "https://retroachievements.org/game/203"]);
+  assert.deepEqual(pushedRoutes, []);
+
+  // Matched unstarted subset (index 0 -> id 201) seeds 201 BEFORE navigation and holds while pending
+  icons[0].click();
+  assert.deepEqual(pushedRoutes, ["/library/app/42/achievements/my/individual"]);
+  assert.deepEqual(plain(q.get(["achievements", 42, "schema_v2"]).data.groups[0].achievements.map((a) => a.internal_key)), [10, 11]);
+  // Unfinished navigation (route hasn't updated yet) must NOT reset selection
+  c.syncSets();
+  assert.equal(c.selectedView.get(42), "set:201");
+
+  // Route lands on achievements page: switcher mounts above toggles/list with tab 201 active
+  route = "/library/app/42/achievements/my/individual";
+  const { body } = mountAchDOM(doc);
+  // Put a fake leaderboards strip before body to verify sets row goes directly before strip
+  const fakeStrip = doc.createElement("div");
+  fakeStrip.setAttribute("data-sra-lbstrip", "");
+  body.before(fakeStrip);
+  c.syncSets();
+  const setsEl = doc.body.querySelector(".sra-views");
+  assert.ok(setsEl);
+  assert.equal(setsEl.nextElementSibling, fakeStrip);
+  assert.equal(setsEl.getAttribute("role"), "tablist");
+  assert.doesNotMatch(source, /\.sra-set[\s.:{,]/);  // the activity's "New subset" entries have the class sra-set
+  const tabs = setsEl.querySelectorAll(".sra-view");
+  assert.equal(tabs.length, 3);
+  assert.equal(tabs[1].classList.contains("sra-view-on"), true);
+  assert.equal(tabs[1].getAttribute("aria-selected"), "true");
+
+  // Selecting updates existing nodes in place (no rebuild) and arrow keys move between tabs
+  tabs[1].focus();
+  setsEl.dispatch("keydown", { key: "ArrowRight" });
+  assert.equal(doc.body.querySelector(".sra-views"), setsEl);
+  assert.equal(doc.activeElement, tabs[2]);
+  assert.equal(tabs[2].classList.contains("sra-view-on"), true);
+  assert.deepEqual(plain(q.get(["achievements", 42, "schema_v2"]).data.groups[0].achievements.map((a) => a.internal_key)), [20, 21, 22]);
+  // The open subset's name stands over the list, and the game's own set has none
+  const title = body.querySelector(".sra-view-title");
+  assert.equal(title.textContent, "Master subset");
+  setsEl.dispatch("keydown", { key: "Home" });
+  assert.equal(title.textContent, "");
+  setsEl.dispatch("keydown", { key: "End" });
+  assert.equal(title.textContent, "Master subset");
+
+  // Multi-document: overlay Achievements window open at the same time keeps selection after library leaves
+  // (the overlay and the in-game menu have Steam's smaller header, over a column that scrolls)
+  const { doc: overlayDoc } = makeDoc();
+  const part = (className, ...children) => { const n = overlayDoc.createElement("div"); n.className = className; n.append(...children); return n; };
+  const block = part("", part("toolbar"), part("list")), scroll = part("", block);
+  overlayDoc.body.replaceChildren(part("", part("", part("CompactHeader")), scroll));
+  let overlayOpen = true;
+  c.w.SteamUIStore = {
+    WindowStore: {
+      OverlayWindows: [{ params: { appid: 42 }, m_DesktopOverlay: { GetPopupForWindow: (w) => w === "Achievements" && overlayOpen ? { document: overlayDoc } : null } }],
+    },
+  };
+  c.syncSets();
+  assert.equal(c.setMounts.size, 2);
+  assert.equal(overlayDoc.body.querySelector(".sra-views").parentElement, scroll);
+  assert.equal(overlayDoc.body.querySelector(".sra-views").nextElementSibling, block);
+  assert.deepEqual([...block.children].map((n) => n.className), ["toolbar", "sra-view-title", "list"]);
+  // Steam dropping the node re-mounts it on the next sync
+  overlayDoc.body.querySelector(".sra-views").remove();
+  c.syncSets();
+  assert.ok(overlayDoc.body.querySelector(".sra-views"));
+
+  // Leaving library route removes library mount but keeps overlay mount and selection
+  route = "/library/app/42";
+  c.syncSets();
+  assert.equal(doc.body.querySelector(".sra-views"), null);
+  assert.equal(c.setMounts.size, 1);
+  assert.equal(c.selectedView.get(42), "set:202");
+
+  // Closing the overlay Achievements window unmounts the last mount and restores default seed
+  overlayOpen = false;
+  c.syncSets();
+  assert.equal(c.setMounts.size, 0);
+  assert.equal(c.selectedView.has(42), false);
+  assert.deepEqual(plain(q.get(["achievements", 42, "schema_v2"]).data.groups[0].achievements.map((a) => a.internal_key)), [1, 2]);
+
+  // Clicking "View My Achievements" (with a MouseEvent arg) opens the default view
+  c.openPage({ type: "click" });
+  assert.equal(c.selectedView.has(42), false);
+  assert.deepEqual(plain(q.get(["achievements", 42, "schema_v2"]).data.groups[0].achievements.map((a) => a.internal_key)), [1, 2]);
+
+  // Big Picture bpmStuff: clicking matched subset opens subset; unmatched opens RA; controller switcher uses carousel + registerNav
+  const { doc: padDoc } = makeDoc();
+  let padRoute = "/library/app/42";
+  const padNavs = [];
+  c.w.SteamUIStore = {
+    Navigate: (path) => { padNavs.push(path); padRoute = path; },
+    WindowStore: { GamepadUIMainWindowInstance: { BrowserWindow: { document: padDoc }, m_history: { get location() { return { pathname: padRoute }; } } }, OverlayWindows: [] },
+  };
+  const navNodes = [];
+  const fakeTree = { CreateNode: () => { const node = { Tree: fakeTree, SetProperties(pr) { this.m_Properties = pr; } }; navNodes.push(node); return node; }, RegisterNavigationItem: () => () => {} };
+  const fakeRoot = { Tree: fakeTree, m_element: { contains: () => true }, m_rgChildren: [] };
+  c.w.FocusNavController = { m_rgAllContexts: [{ m_rootWindow: padDoc.defaultView, m_rgGamepadNavigationTrees: [{ m_Root: fakeRoot }] }] };
+  c.setCurrent({ appid: 42, bpm: true, payload: p, lb: null });
+  const stuff = c.bpmStuff(padDoc, p);
+  const subItems = stuff.querySelectorAll(".sra-carousel").at(-1).querySelectorAll(".sra-item");
+  openedURLs.length = 0;
+  subItems[3].click();  // unmatched
+  assert.deepEqual(openedURLs, ["steam://openurl/https://retroachievements.org/game/204"]);
+  subItems[0].click();  // matched subset 201
+  assert.deepEqual(padNavs, ["/library/app/42/achievements/my/individual"]);
+  mountAchDOM(padDoc);
+  c.syncSets();
+  const padSets = padDoc.body.querySelector(".sra-views-pad");
+  assert.equal(padSets.nextElementSibling.className, "sra-view-title");
+  assert.ok(padSets && padSets.querySelector(".sra-carousel"));
+  const focusables = navNodes.filter((n) => n.m_Properties.focusable);
+  assert.equal(focusables[0].m_Properties.actionDescriptionMap[1], "Show Base Game");
+  // X opens RA page via steamBrowser
+  openedURLs.length = 0;
+  padSets.querySelectorAll(".sra-item")[1].dispatch("vgp_onbuttondown", { detail: { button: 3 } });
+  assert.deepEqual(openedURLs, ["steam://openurl/https://retroachievements.org/game/201"]);
+
+  // Payload going away cleans up mount and selection
+  c.feedSteam(42, null);
+  assert.equal(c.setMounts.size, 0);
+  assert.equal(c.selectedView.size, 0);
+  assert.equal(padDoc.body.querySelector(".sra-views-pad"), null);
+
+  // Account change cleans up RA mount and selection, and dispose cleans up everything
+  c.feedSteam(42, p);
+  c.selectView(42, "set:201");
+  c.syncSets();
+  assert.equal(c.setMounts.size, 1);
+  c.signedInChanged();
+  assert.equal(c.setMounts.size, 0);
+  assert.equal(c.selectedView.size, 0);
+
+  c.feedSteam(42, p);
+  c.selectView(42, "set:201");
+  c.syncSets();
+  c.w.__sra.dispose();
+  assert.equal(c.setMounts.size, 0);
+  assert.equal(c.selectedView.size, 0);
+  assert.equal(padDoc.body.querySelector(".sra-views-pad"), null);
+});
+
+test("Community Achievements gallery shows unowned/uninstalled covers, and downloads + highlights when installed", async () => {
+  const c = client();
+  const { doc } = makeDoc();
+  let state = [{ appid: 32440, title: "LEGO® Star Wars™: The Complete Saga", exe: "LEGOStarWarsSaga.exe", count: 41, enabled: false, cached: false }];
+  const configured = [];
+  c.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") return;
+    let result = [];
+    if (method === "settings") {
+      result = {
+        ps3: { path: "", custom: false, profiles: [], profile: "", firmware: false, consoleIcons: false },
+        recomp: null, username: null, openAtLogin: false, keepDebugPort: true, emulators: [], updateVersion: null,
+      };
+    } else if (method === "communityGames") {
+      result = state;
+    } else if (method === "configureCommunity") {
+      configured.push(params);
+      state = state.map((g) => g.appid === params.appid ? { ...g, enabled: params.enabled, cached: true } : g);
+      result = state;
+    } else if (method === "getPanel") {
+      result = { state: "matched", provider: "saga", game: { localID: "saga:32440", title: state[0].title, consoleName: "PC", iconURL: "", raURL: "", details: [] }, summary: { text: "0/41 unlocked", pointsText: "0 / 980G", percent: 0 }, achievements: [], news: [], subsets: [] };
+    }
+    queueMicrotask(() => c.w.__sra.receive({ id, result }));
+  };
+  c.steamUI.surface = () => ({ doc, bpm: false });
+
+  // Visible in Community Achievements even when not in the user's library / not installed, but disabled.
+  c.openSettings(null, "community");
+  await new Promise((r) => setTimeout(r, 30));
+  const cover = doc.body.querySelector(".sra-community-cover");
+  assert.ok(cover);
+  assert.equal(cover.disabled, true);
+  assert.equal(cover.getAttribute("aria-pressed"), "false");
+  assert.match(textOf(cover), /Not installed/);
+  cover.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(configured, []);
+
+  // Once installed in Steam, clicking downloads, enables, and highlights the cover.
+  c.w.appStore.m_mapApps.set(32440, { appid: 32440, display_name: state[0].title, installed: true });
+  c.openSettings(null, "community");
+  await new Promise((r) => setTimeout(r, 30));
+  const installedCover = doc.body.querySelector(".sra-community-cover");
+  assert.equal(installedCover.disabled, false);
+  assert.match(textOf(installedCover), /Download & enable/);
+  installedCover.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(configured, [{ appid: 32440, enabled: true }]);
+  assert.equal(installedCover.getAttribute("aria-pressed"), "true");
+  assert.match(textOf(installedCover), /Enabled/);
+
+  // Clicking again disables tracking, clears the highlight, and shows cached Enable state.
+  installedCover.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(configured, [{ appid: 32440, enabled: true }, { appid: 32440, enabled: false }]);
+  assert.equal(installedCover.getAttribute("aria-pressed"), "false");
+  assert.match(textOf(installedCover), /Enable/);
+
+  c.w.__sra.dispose();
 });

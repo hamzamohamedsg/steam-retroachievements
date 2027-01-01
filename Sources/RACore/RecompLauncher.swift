@@ -1,6 +1,6 @@
 import Foundation
 
-/// Read-only support for RecompLauncher's local achievements and library files. Never reads `mine`, `games.json`, `pc-catalog.json`, `profile.json`, `board-all-points.json`, or `account.json`.
+/// Read-only support for RecompLauncher's local achievements and library files, and the games' real names in its catalog. Never reads `mine`, `games.json`, `profile.json`, `board-all-points.json`, or `account.json`.
 enum RecompLauncher {
     enum LaunchTarget: Equatable, Sendable {
         case program(String)
@@ -420,13 +420,46 @@ enum RecompLauncher {
         let url = dataDirectory.appendingPathComponent("library.json")
         guard let data = PS3File.read(url, limit: 16 << 20),
               let file = try? JSONDecoder().decode(LibraryFile.self, from: data) else { return [] }
-        return file.installed.compactMap { key, game in
+        var games = file.installed.compactMap { key, game -> LibraryGame? in
             guard validID(key), game.id == nil || game.id == key, isFolder(URL(fileURLWithPath: game.path)) else { return nil }
             let releaseGames = game.releaseFile?.games?.map {
                 ReleaseGame(id: $0.id ?? "", name: $0.name ?? "", editionOf: $0.editionOf)
             }
             return LibraryGame(id: key, name: game.name, path: game.path, game: game.game, releaseGames: releaseGames, repo: game.repo)
         }
+        let unnamed = games.indices.filter { (games[$0].game ?? "").allSatisfy(\.isWhitespace) && (games[$0].releaseGames ?? []).isEmpty }
+        if !unnamed.isEmpty {
+            let names = catalogNames(in: dataDirectory, ids: Set(unnamed.map { games[$0].id }))
+            for i in unnamed { games[i].game = names[games[i].id].map { $0 ?? games[i].name } }
+        }
+        return games
+    }
+
+    /// The real names of games in RecompLauncher's catalog. `.some(nil)` is a collection of several games, which has no single one.
+    private static func catalogNames(in dataDirectory: URL, ids: Set<String>) -> [String: String?] {
+        struct Release: Decodable {
+            var editionOf: String?
+            enum CodingKeys: String, CodingKey { case editionOf = "edition_of" }
+        }
+        struct App: Decodable {
+            var id, game: String?
+            var games: [Release]?
+        }
+        struct Catalog: Decodable { var apps: [RecompAchievements.Soft<App>] }
+        // About 22 MB, read in a tenth of a second.
+        guard let data = PS3File.read(dataDirectory.appendingPathComponent("cache/pc-catalog.json"), limit: 128 << 20),
+              let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { return [:] }
+        var names = [String: String?]()
+        for app in catalog.apps.compactMap(\.value) {
+            guard let id = app.id, ids.contains(id) else { continue }
+            let game = (app.game ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if (app.games ?? []).filter({ $0.editionOf == nil }).count > 1 || game.contains(" / ") || game.contains("; ") {
+                names[id] = .some(nil)
+            } else if !game.isEmpty {
+                names[id] = game
+            }
+        }
+        return names
     }
 
     /// Where the user keeps their own copies of games, as set in RecompLauncher.

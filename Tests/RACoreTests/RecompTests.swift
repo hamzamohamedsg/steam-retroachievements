@@ -985,6 +985,7 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
 
 /// Neon's review: words that are platforms in one description are part of the title in another.
 @Test func recompTitlesKeepTheirOwnWords() {
+    #expect(RecompTitleExtractor.extract("A static recompilation of the Wii U version (USA) that runs natively") == nil)
     for (description, want) in [
         ("An unofficial PC port of Metal Gear Solid via static recompilation.", "Metal Gear Solid"),
         ("Static recompilation of No More Heroes (Wii) for PC", "No More Heroes"),
@@ -1285,6 +1286,48 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     let timedOut = await RecompNames.resolve(games: [slowGame], cache: cache, transport: slowTransport, timeout: 0.15)
     #expect(timedOut["g-slow"] == "Slow Game")
     #expect(Date().timeIntervalSince(start) < 1.0)
+
+    // The late answer is kept for the next time.
+    let unused = AsyncStubTransport { _ in throw URLError(.notConnectedToInternet) }
+    var late: String?
+    for _ in 0..<100 where late != "Too Late" {
+        try await Task.sleep(for: .milliseconds(100))
+        late = await RecompNames.resolve(games: [slowGame], cache: cache, transport: unused)["g-slow"]
+    }
+    #expect(late == "Too Late")
+}
+
+@Test func recompNamesComeFromTheLaunchersCatalog() async throws {
+    let root = tempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    func installed(_ id: String, _ name: String, _ more: [String: String] = [:]) -> [String: String] {
+        ["id": id, "name": name, "path": root.path, "repo": "dev/\(id)"].merging(more) { $1 }
+    }
+    try writeJSON(["installed": [
+        "wind": installed("wind", "Savage Wind Recomp"),
+        "own": installed("own", "Own Recomp", ["game": "Library Name"]),
+        "pack": installed("pack", "COGBox"),
+        "pair": installed("pair", "Oracle Portable"),
+        "editions": installed("editions", "Lagoon Recomp"),
+        "nameless": installed("nameless", "Nameless Recomp"),
+        "unlisted": installed("unlisted", "Unlisted Recomp"),
+    ]], root, "library.json")
+    try writeJSON(["apps": [
+        ["id": "wind", "name": "Savage Wind Recomp", "game": "The Legend of Zelda: Breath of the Wild"],
+        ["id": "own", "game": "Catalog Name"],
+        ["id": "pack", "game": "Gears of War collection", "games": [["id": "g1", "name": "Gears of War"], ["id": "g2", "name": "Gears of War 2"]]],
+        ["id": "pair", "game": "Oracle of Ages / Oracle of Seasons"],
+        ["id": "editions", "game": "Lagoon", "games": [["id": "us", "name": "Lagoon"], ["id": "jp", "name": "Lagoon (Japan)", "edition_of": "us"]]],
+        ["id": "nameless", "game": ""],
+        ["id": 7],
+    ]], root, "cache/pc-catalog.json")
+    let github = AsyncStubTransport { _ in (Data(#"{"description":"Native PC port of Real Name."}"#.utf8), 200) }
+    #expect(await RecompNames.resolve(games: RecompLauncher.loadLibrary(in: root), cache: nil, transport: github) == [
+        "wind": "The Legend of Zelda: Breath of the Wild", "own": "Library Name", "pack": "COGBox", "pair": "Oracle Portable",
+        "editions": "Lagoon", "nameless": "Real Name", "unlisted": "Real Name",
+    ])
+    // GitHub is only asked about the two without a name.
+    #expect(Set(github.urls.map(\.lastPathComponent)) == ["nameless", "unlisted"])
 }
 
 @Test func recompRowsAndRecompNamesBridge() async throws {

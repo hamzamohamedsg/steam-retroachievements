@@ -7,7 +7,7 @@ enum RecompTitleExtractor {
     private static let platformWords: Set<String> = [
         "pc", "windows", "linux", "macos", "mac", "android", "ios", "ipados", "steam", "deck",
         "xbox", "playstation", "ps1", "ps2", "ps3", "ps4", "ps5", "psp", "psx", "nintendo",
-        "switch", "wii", "gamecube", "n64", "ds", "3ds", "usa", "native", "unofficial",
+        "switch", "wii", "u", "gamecube", "n64", "ds", "3ds", "usa", "native", "unofficial",
         "experimental", "a", "an", "vulkan", "metal", "arm64", "webassembly", "apple",
         "silicon", "direct3d", "bring", "no", "static", "port", "ports", "recomp",
         "recompiled", "recompiler", "recompilation", "requires", "x64", "x86", "360", "one",
@@ -417,25 +417,11 @@ enum RecompNames {
         private var continuation: CheckedContinuation<[String: String?], Never>?
         private var results = [String: String?]()
         private var remaining: Int
-        private var tasks = [Task<Void, Never>]()
         private var finished = false
 
         init(total: Int, continuation: CheckedContinuation<[String: String?], Never>) {
             self.remaining = total
             self.continuation = continuation
-        }
-
-        func addTask(_ task: Task<Void, Never>) {
-            let shouldCancel = lock.withLock {
-                if finished { return true }
-                tasks.append(task)
-                return false
-            }
-            if shouldCancel { task.cancel() }
-        }
-
-        func isFinished() -> Bool {
-            lock.withLock { finished }
         }
 
         func record(key: String, value: String??) -> Bool {
@@ -455,18 +441,13 @@ enum RecompNames {
         }
 
         func timeout() {
-            let pending: ([Task<Void, Never>], [String: String?], CheckedContinuation<[String: String?], Never>)? = lock.withLock {
+            let pending: ([String: String?], CheckedContinuation<[String: String?], Never>)? = lock.withLock {
                 guard !finished, let cont = continuation else { return nil }
                 finished = true
                 continuation = nil
-                let copy = tasks
-                tasks.removeAll()
-                return (copy, results, cont)
+                return (results, cont)
             }
-            if let (pendingTasks, out, cont) = pending {
-                for task in pendingTasks { task.cancel() }
-                cont.resume(returning: out)
-            }
+            if let (out, cont) = pending { cont.resume(returning: out) }
         }
     }
 
@@ -484,7 +465,7 @@ enum RecompNames {
                 state.timeout()
             }
             for (key, repo) in repos {
-                let task = Task {
+                Task {
                     guard let url = URL(string: "https://api.github.com/repos/\(repo.owner)/\(repo.name)") else {
                         if state.record(key: key, value: nil) { timer.cancel() }
                         return
@@ -498,12 +479,10 @@ enum RecompNames {
                         return
                     }
                     let clean = nonEmpty(decoded.description)
-                    if !Task.isCancelled && !state.isFinished() {
-                        cache?.put(key, CachedDescription(description: clean), savedAt: now())
-                    }
+                    // Also when it's too late for this call: the next one has it.
+                    cache?.put(key, CachedDescription(description: clean), savedAt: now())
                     if state.record(key: key, value: .some(clean)) { timer.cancel() }
                 }
-                state.addTask(task)
             }
         }
     }

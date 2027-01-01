@@ -80,6 +80,8 @@ public final class BridgeHandler: BridgeHandling {
     let home: String
     let environment: [String: String]
     let shortcutFiles: @Sendable () -> [URL]
+    private let community: CommunityAchievements?
+    private struct CommunitySelection: Decodable { let appid: UInt32; let enabled: Bool }
     let monitor = RPCS3Monitor()
     let recompMonitor = LocalMonitor<RecompAchievements>()
     let ps3Titles = PS3Titles()
@@ -91,6 +93,7 @@ public final class BridgeHandler: BridgeHandling {
                 artwork: SteamGridDB = SteamGridDB(), logFile: URL? = nil, home: String = FileManager.default.homeDirectoryForCurrentUser.path,
                 environment: [String: String] = ProcessInfo.processInfo.environment,
                 rpcs3: any HTTPTransport = URLSessionTransport(), shortcutFiles: @escaping @Sendable () -> [URL] = { SteamShortcuts.files }) {
+        community = folderFile.map { CommunityAchievements(directory: $0.deletingLastPathComponent(), home: home, environment: environment) }
         self.services = services; self.actions = actions; self.push = push; self.installed = installed; self.hasher = hasher
         self.folderFile = folderFile; self.artwork = artwork; self.logFile = logFile; self.home = home; self.environment = environment; self.rpcs3 = rpcs3; self.shortcutFiles = shortcutFiles
         for (e, path) in savedEmulators() { EmulatorLaunch.remember(e, at: path) }
@@ -211,6 +214,12 @@ public final class BridgeHandler: BridgeHandling {
             let p = try d.decode(LogParams.self, from: params)
             actions.log(p.level, p.message)
             return Data("null".utf8)
+        case "communityGames":
+            return try encode(await community?.catalog() ?? [])
+        case "configureCommunity":
+            let p = try d.decode(CommunitySelection.self, from: params)
+            guard let community else { throw CommunityAchievements.Failure.unavailable }
+            return try encode(await community.configure(p.appid, enabled: p.enabled))
         case "getPanel":
             let p = try d.decode(PanelParams.self, from: params)
             return try encode(await panel(p.shortcut, fresh: false, artwork: p.artwork ?? true))
@@ -250,6 +259,9 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(await recompNames(d.decode(PlaytimeParams.self, from: params).shortcuts))
         case "localPoll":
             let p = try d.decode(LocalPoll.self, from: params)
+            if CommunityAchievements.packages[p.shortcut.appid] != nil, let community {
+                return try await community.request(p.shortcut.appid, p.start ? "start" : "poll")
+            }
             let since = p.since.map(Date.init(timeIntervalSince1970:))
             if Self.isPS3(p.shortcut) {
                 // Looked up once, when the game starts: finding RPCS3 and the game can take a walk through the disk.
@@ -275,6 +287,7 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(ps3Picture(d.decode(PS3PictureParams.self, from: params)))
         case "localStop":
             let appid = try d.decode(ShortcutParams.self, from: params).shortcut.appid
+            if CommunityAchievements.packages[appid] != nil { await community?.stop(appid) }
             await monitor.reset(appid)
             await recompMonitor.reset(appid)
             return Data("null".utf8)
@@ -700,6 +713,10 @@ public final class BridgeHandler: BridgeHandling {
     }
 
     private func panel(_ shortcut: ShortcutInfo, fresh: Bool, artwork: Bool) async -> PanelPayload {
+        if CommunityAchievements.packages[shortcut.appid] != nil, let community {
+            do { return try JSONDecoder().decode(PanelPayload.self, from: await community.request(shortcut.appid, "panel")) }
+            catch { return PanelPayload(state: "error", message: "Couldn’t read community achievements.") }
+        }
         if Self.isPS3(shortcut) {
             // RPCS3 itself, to open its menu.
             guard let game = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions)?.romPath else { return PanelBuilder.hidden() }

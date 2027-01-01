@@ -21,7 +21,7 @@ public struct DebugMarker: Sendable {
     }
 
     /// ~/.steam/steam links to the native install (in ~/.steam/debian-installation with Debian's package).
-    static func linuxDirectories(home: URL) -> [URL] {
+    public static func linuxDirectories(home: URL) -> [URL] {
         let candidates = [".steam/steam", ".local/share/Steam", ".steam/debian-installation", ".var/app/com.valvesoftware.Steam/.local/share/Steam",
                           "snap/steam/common/.local/share/Steam"].map(home.appendingPathComponent)
         var seen = Set<String>()

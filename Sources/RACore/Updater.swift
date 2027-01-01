@@ -189,9 +189,9 @@ public enum Updater {
     // MARK: Trust checks
 
     #if os(Windows)
-    private static var privateFolder: [FileAttributeKey: Any]? { nil }  // inherits the install folder's access rights
+    static var privateFolder: [FileAttributeKey: Any]? { nil }  // inherits the install folder's access rights
     #else
-    private static var privateFolder: [FileAttributeKey: Any]? { [.posixPermissions: 0o700] }
+    static var privateFolder: [FileAttributeKey: Any]? { [.posixPermissions: 0o700] }
     #endif
 
     static func isAllowedDownload(_ url: URL) -> Bool {
@@ -205,7 +205,7 @@ public enum Updater {
     }
 
     /// The hex from GitHub's `sha256:<hex>`; nil for anything else, which counts as no digest.
-    private static func expectedHash(_ digest: String?) -> String? {
+    static func expectedHash(_ digest: String?) -> String? {
         guard let digest, digest.hasPrefix("sha256:") else { return nil }
         let hex = digest.dropFirst("sha256:".count)
         return hex.count == 64 && hex.allSatisfy(\.isHexDigit) ? hex.lowercased() : nil
@@ -224,7 +224,7 @@ public enum Updater {
     }
 
     // Windows has no unzip, but its built-in tar (bsdtar) reads zip files, as macOS's does.
-    private static func tar(_ args: [String]) -> (status: Int32, output: Data) {
+    static func tar(_ args: [String]) -> (status: Int32, output: Data) {
         #if os(Windows)
         runProcessData("C:\\Windows\\System32\\tar.exe", args)
         #elseif os(macOS)
@@ -234,7 +234,7 @@ public enum Updater {
         #endif
     }
 
-    private static func archiveIsSafe(_ archive: URL) -> Bool {
+    static func archiveIsSafe(_ archive: URL) -> Bool {
         let names = tar(["-tf", archive.path]), kinds = tar(["-tvf", archive.path])
         guard names.status == 0, kinds.status == 0 else { return false }
         let entries = String(decoding: names.output, as: UTF8.self).split(whereSeparator: \.isNewline)
@@ -251,7 +251,7 @@ public enum Updater {
     }
 
     /// The listing already refused these; this catches a tar whose listing looks different from the ones known here.
-    private static func containsSymlink(_ folder: URL) -> Bool {
+    static func containsSymlink(_ folder: URL) -> Bool {
         guard let items = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return true }
         for case let url as URL in items where (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { return true }
         return false
