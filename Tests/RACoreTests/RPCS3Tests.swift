@@ -509,6 +509,16 @@ func ps3ConsoleClockOffsetStillAnnounces(file: String, offset: Double) async thr
     #expect(whole.game?.iconURL.hasPrefix("data:image/png") == true)
     #expect(quick.game?.iconURL == "")
     #expect(quick.summary?.percent == 50 && quick.achievements.map(\.title) == whole.achievements.map(\.title))
+    // A page with nothing to show yet gets the pictures it shows first along with the quick answer: no generic ones in their place.
+    #expect(quick.achievements.allSatisfy { $0.badgeURL.isEmpty })
+    let rows = (0..<30).map { "<trophy id=\"\($0)\" hidden=\"\($0 == 29 ? "yes" : "no")\" ttype=\"B\"><name>T\($0)</name><detail>D</detail></trophy>" }.joined()
+    try write(Data("<trophyconf><npcommid>NPWR01234_00</npcommid><title-name>G</title-name>\(rows)</trophyconf>".utf8), folder, "TROPCONF.SFM")
+    for i in 0..<30 { try write(icon, folder, String(format: "TROP%03d.PNG", i)) }
+    let first = try await asked(",\"artwork\":false,\"first\":true"), all = try await asked("")
+    #expect(all.achievements.count == 30 && all.achievements.allSatisfy { !$0.badgeURL.isEmpty })
+    let unlocked = first.achievements.filter(\.unlocked), locked = first.achievements.filter { !$0.unlocked }
+    #expect(!unlocked.isEmpty && unlocked.allSatisfy { !$0.badgeURL.isEmpty })
+    #expect(locked.prefix(10).allSatisfy { !$0.badgeURL.isEmpty } && locked.dropFirst(10).allSatisfy { $0.badgeURL.isEmpty })
     let path = try #require(bridge.ps3Rows(found, folders: [], shortcuts: []).first?.iconPath)
     #expect(bridge.ps3Icon(path) == "data:image/png;base64," + icon.base64EncodedString())
     try write(icon, dir, "private.png")

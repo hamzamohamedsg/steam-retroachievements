@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -1777,4 +1777,16 @@ test("Community Achievements gallery shows unowned/uninstalled covers, and downl
   assert.match(textOf(installedCover), /Enable/);
 
   c.w.__sra.dispose();
+});
+
+test("a page with nothing to show yet asks for the pictures it shows first", async () => {
+  const c = client(), asked = [];
+  c.steamUI.shortcut = async () => ({ appid: 12, name: "Game", exe: "rpcs3", launchOptions: "" });
+  c.w.__sra_send = (raw) => { const { method, params } = JSON.parse(raw); if (method === "getPanel") asked.push(params); };
+  for (const payload of [null, { state: "matched", provider: "rpcs3", game: { localID: "S" }, achievements: [] }]) {
+    c.setCurrent({ appid: 12, payload });
+    c.load(12, "getPanel");
+    await new Promise((done) => setImmediate(done));
+  }
+  assert.deepEqual(asked.map((p) => [p.artwork, p.first]), [[false, true], [false, false]]);
 });

@@ -55,7 +55,10 @@ struct RPCS3Trophies: LocalSource {
         return Snapshot(profile: library.trophies.path, states: states, sets: game.sets.keys.sorted(), unreadable: unreadable)
     }
 
-    func panel(_ snapshot: Snapshot?, artwork: Bool = true) -> PanelPayload {
+    func panel(_ snapshot: Snapshot?, artwork: Bool = true) -> PanelPayload { panel(snapshot, artwork: artwork, first: 0) }
+
+    /// `first`: without `artwork`, how many unlocked and how many locked trophies get their picture all the same.
+    func panel(_ snapshot: Snapshot?, artwork: Bool, first: Int) -> PanelPayload {
         var p = PanelPayload(state: "noSet", message: "No trophy set found for this game.", consoleId: Consoles.ps3.id)
         p.provider = "rpcs3"
         var details = [PanelPayload.Detail(label: "Serial", value: game.serial), .init(label: "RPCS3 user", value: library.profile)]
@@ -67,7 +70,7 @@ struct RPCS3Trophies: LocalSource {
         p.message = "Trophy data is incomplete or busy. Waiting for RPCS3."
         guard let snapshot else { return p }
         let day = PanelBuilder.dayText(.current, .current)
-        var rows = [PanelPayload.Row](), skipped = 0
+        var rows = [PanelPayload.Row](), pictures = [String: () -> String?](), skipped = 0
         for id in snapshot.sets {
             guard let path = game.sets[id], !snapshot.unreadable.contains(id) else { skipped += 1; continue }
             let dir = folder(id)
@@ -97,7 +100,7 @@ struct RPCS3Trophies: LocalSource {
                 let unlocked = state?.earned == true, date = state?.date
                 let hidden = entry.hidden && !unlocked
                 let file = String(format: "TROP%03d.PNG", entry.id)
-                let image = artwork ? PS3File.png(PS3File.read(dir.appendingPathComponent(file))) ?? PS3File.png(archive?[file]) : nil
+                pictures[identifier] = { PS3File.png(PS3File.read(dir.appendingPathComponent(file))) ?? PS3File.png(archive?[file]) }
                 let group = entry.group.flatMap { gid in
                     gid.isEmpty ? nil : metadata.groups[gid] ?? "Group " + gid
                 }
@@ -105,7 +108,7 @@ struct RPCS3Trophies: LocalSource {
                                   title: entry.name,
                                   description: entry.detail,
                                   grade: entry.grade, group: group ?? (game.sets.count > 1 ? id : nil),
-                                  badgeURL: image ?? "", unlocked: unlocked, hardcore: false,
+                                  badgeURL: "", unlocked: unlocked, hardcore: false,
                                   rarityText: percents[entry.id].map(RPCS3Rarity.text),
                                   unlockedDay: date.map(day), rarity: percents[entry.id].map(Double.init), unlockedAt: date.map { Int($0.timeIntervalSince1970) }, missable: false, hidden: hidden ? true : nil))
             }
@@ -115,6 +118,14 @@ struct RPCS3Trophies: LocalSource {
             if $0.unlocked != $1.unlocked { return $0.unlocked }
             if $0.hidden != $1.hidden { return $1.hidden == true }  // last, as on Steam
             return ($0.unlockedAt ?? 0) > ($1.unlockedAt ?? 0)
+        }
+        var left = [true: first, false: first]
+        for (i, row) in p.achievements.enumerated() {
+            if !artwork {
+                guard row.hidden != true, left[row.unlocked, default: 0] > 0 else { continue }
+                left[row.unlocked, default: 0] -= 1
+            }
+            p.achievements[i].badgeURL = row.localID.flatMap { pictures[$0]?() } ?? ""
         }
         let earned = rows.filter(\.unlocked)
         let percent = earned.count * 100 / rows.count

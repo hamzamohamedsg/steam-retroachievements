@@ -101,7 +101,8 @@ public final class BridgeHandler: BridgeHandling {
 
     struct ShortcutParams: Decodable { var shortcut: ShortcutInfo }
     /// `artwork`: false leaves out a PS3 game's pictures, which are megabytes. A recomp's are small and always come along.
-    struct PanelParams: Decodable { var shortcut: ShortcutInfo; var artwork: Bool? }
+    /// `first`: those of the trophies a page shows first come along even so.
+    struct PanelParams: Decodable { var shortcut: ShortcutInfo; var artwork, first: Bool? }
     struct SearchParams: Decodable { var consoleId: Int; var query: String }
     struct ChooseParams: Decodable { var shortcut: ShortcutInfo; var gameId: Int; var consoleId: Int }
     struct LogParams: Decodable { var level: String; var message: String }
@@ -222,10 +223,10 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(await community.configure(p.appid, enabled: p.enabled))
         case "getPanel":
             let p = try d.decode(PanelParams.self, from: params)
-            return try encode(await panel(p.shortcut, fresh: false, artwork: p.artwork ?? true))
+            return try encode(await panel(p.shortcut, fresh: false, artwork: p.artwork ?? true, first: p.first ?? false))
         case "refreshPanel":
             let p = try d.decode(PanelParams.self, from: params)
-            return try encode(await panel(p.shortcut, fresh: true, artwork: p.artwork ?? true))
+            return try encode(await panel(p.shortcut, fresh: true, artwork: p.artwork ?? true, first: p.first ?? false))
         case "chooseGame":
             let p = try d.decode(ChooseParams.self, from: params)
             guard let s = await services() else { return try encode(PanelBuilder.signedOut()) }
@@ -712,7 +713,7 @@ public final class BridgeHandler: BridgeHandling {
         return out
     }
 
-    private func panel(_ shortcut: ShortcutInfo, fresh: Bool, artwork: Bool) async -> PanelPayload {
+    private func panel(_ shortcut: ShortcutInfo, fresh: Bool, artwork: Bool, first: Bool) async -> PanelPayload {
         if CommunityAchievements.packages[shortcut.appid] != nil, let community {
             do { return try JSONDecoder().decode(PanelPayload.self, from: await community.request(shortcut.appid, "panel")) }
             catch { return PanelPayload(state: "error", message: "Couldn’t read community achievements.") }
@@ -727,7 +728,7 @@ public final class BridgeHandler: BridgeHandling {
                 missing.provider = "rpcs3"
                 return missing
             }
-            return provider.panel(provider.snapshot(), artwork: artwork)
+            return provider.panel(provider.snapshot(), artwork: artwork, first: first ? 10 : 0)  // as many as fit in a row
         }
         if let provider = recompProvider(shortcut) {
             await provider.settled()

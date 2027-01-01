@@ -4910,9 +4910,10 @@
     }), 20000);
     let payload;
     try {
-      payload = await askPanel(method, shortcut, { artwork: false });
+      payload = await askPanel(method, shortcut, { artwork: false, first: !page.payload });
       if (page.loading !== request) return;
-      // A PS3 game's trophies are read in no time, its pictures aren't: they follow, and only when there's something new to show.
+      // A PS3 game's trophies are read in no time, its pictures aren't: a page with nothing to show yet
+      // gets the first few right away, the rest follow, and only when there's something new to show.
       if (isPS3(payload) && payload.game) {
         if (current !== page || same(page.payload, payload)) return;
         if (!page.payload) render(Object.assign(payload, { bare: true }));
