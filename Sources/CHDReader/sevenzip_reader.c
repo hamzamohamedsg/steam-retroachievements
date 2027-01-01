@@ -1,5 +1,6 @@
 #include "sevenzip_reader.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -69,13 +70,49 @@ static int is_macos_metadata_utf16(const uint16_t* name, size_t len) {
   return 0;
 }
 
+static int ext_priority_utf16(const uint16_t* name, size_t len) {
+  size_t leaf = 0;
+  for (size_t i = 0; i < len; i++) if (name[i] == '/' || name[i] == '\\') leaf = i + 1;
+  size_t dot = len;
+  for (size_t i = leaf; i < len; i++) if (name[i] == '.') dot = i;
+  if (dot >= len - 1) return 1;
+  char ext[16];
+  size_t ext_len = 0;
+  for (size_t i = dot + 1; i < len && ext_len < sizeof(ext) - 1; i++) {
+    if (name[i] > 127) return 1;
+    ext[ext_len++] = (char)tolower((unsigned char)name[i]);
+  }
+  ext[ext_len] = '\0';
+  static const char* const junk[] = {
+    "txt", "nfo", "md", "pdf", "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg",
+    "xml", "json", "html", "htm", "url", "ini", "cfg", "log", "sfv", "md5", "sha1",
+    "ips", "bps", "ups", "xdelta", "sav", "srm", "cht", "cue", "m3u", "gdi", NULL
+  };
+  for (int i = 0; junk[i]; i++) if (strcmp(ext, junk[i]) == 0) return 0;
+  static const char* const roms[] = {
+    "nes", "unf", "unif", "fds", "sfc", "smc", "fig", "swc", "bs", "gb", "gbc", "gba",
+    "nds", "dsi", "3ds", "cci", "cxi", "cia", "z64", "n64", "v64", "ndd", "md", "gen",
+    "smd", "32x", "sms", "gg", "sg", "pce", "sgx", "lnx", "ngp", "ngc", "j64", "jag",
+    "min", "a26", "a52", "a78", "vb", "rom", "mx1", "mx2", "dsk", "d64", "t64", "prg",
+    "crt", "p", "tzx", "adf", "hdf", "st", "sna", "cdt", "col", "int", "vec", "d88",
+    "ws", "wsc", "chf", "tap", "z80", "mgw", "sv", "2d", "tic", "k7", "fd", "sap",
+    "m5", "m7", "hex", "wasm", "8xp", "8xk", "uze", "neo", "wad", "dol", "gcm", "pbp",
+    "iso", "bin", "chd", "rvz", NULL
+  };
+  for (int i = 0; roms[i]; i++) if (strcmp(ext, roms[i]) == 0) return 2;
+  return 1;
+}
+
 int sevenzip_first_file(const char* path, size_t limit, uint16_t** name, size_t* name_length, uint8_t** data, size_t* size) {
   file_stream_t stream;
   capped_alloc_t alloc;
   CLookToRead2 look;
   CSzArEx db;
-  UInt32 index;
-  int found = 0;
+  UInt32 index, best_index = 0;
+  int found = 0, has_best = 0, best_priority = -1;
+  UInt64 best_size = 0;
+  uint16_t* best_utf16 = NULL;
+  size_t best_len = 0;
 
   if (!path || !name || !name_length || !data || !size) return 0;
 
@@ -96,42 +133,52 @@ int sevenzip_first_file(const char* path, size_t limit, uint16_t** name, size_t*
   SzArEx_Init(&db);
 
   if (look.buf && SzArEx_Open(&db, &look.vt, &alloc.vt, &alloc.vt) == SZ_OK) {
+    /* Scan all file headers first so readme/cover/patch entries never shadow the ROM. */
     for (index = 0; index < db.NumFiles; index++) {
       UInt64 file_size;
       if (SzArEx_IsDir(&db, index)) continue;
       file_size = SzArEx_GetFileSize(&db, index);
       if (file_size == 0) continue;
 
-      {
-        size_t length = SzArEx_GetFileNameUtf16(&db, index, NULL);  /* includes the terminator */
-        uint16_t* utf16 = length ? (uint16_t*)malloc(length * sizeof(uint16_t)) : NULL;
-        if (!utf16) break;
-        SzArEx_GetFileNameUtf16(&db, index, utf16);
-        if (is_macos_metadata_utf16(utf16, length - 1)) {
-          free(utf16);
-          continue;
-        }
-        if (file_size <= limit) {
-          UInt32 block = 0xFFFFFFFF;
-          Byte* output = NULL;
-          size_t output_size = 0, offset = 0, processed = 0;
-          if (SzArEx_Extract(&db, &look.vt, index, &block, &output, &output_size, &offset, &processed, &alloc.vt, &alloc.vt) == SZ_OK && output && processed > 0 && offset <= output_size && processed <= output_size - offset) {
-            if (offset > 0) memmove(output, output + offset, processed);
-            *name = utf16;
-            *name_length = length - 1;
-            *data = output;
-            *size = processed;
-            found = 1;
-          } else {
-            free(utf16);
-            free(output);
-          }
-        } else {
-          free(utf16);
-        }
+      size_t length = SzArEx_GetFileNameUtf16(&db, index, NULL);  /* includes the terminator */
+      uint16_t* utf16 = length ? (uint16_t*)malloc(length * sizeof(uint16_t)) : NULL;
+      if (!utf16) break;
+      SzArEx_GetFileNameUtf16(&db, index, utf16);
+      if (is_macos_metadata_utf16(utf16, length - 1)) {
+        free(utf16);
+        continue;
       }
-      break;
+      int prio = ext_priority_utf16(utf16, length - 1);
+      if (!has_best || prio > best_priority) {
+        free(best_utf16);
+        has_best = 1;
+        best_index = index;
+        best_priority = prio;
+        best_size = file_size;
+        best_utf16 = utf16;
+        best_len = length - 1;
+      } else {
+        free(utf16);
+      }
     }
+
+    if (has_best && best_size <= limit && best_utf16) {
+      UInt32 block = 0xFFFFFFFF;
+      Byte* output = NULL;
+      size_t output_size = 0, offset = 0, processed = 0;
+      if (SzArEx_Extract(&db, &look.vt, best_index, &block, &output, &output_size, &offset, &processed, &alloc.vt, &alloc.vt) == SZ_OK && output && processed > 0 && offset <= output_size && processed <= output_size - offset) {
+        if (offset > 0) memmove(output, output + offset, processed);
+        *name = best_utf16;
+        *name_length = best_len;
+        *data = output;
+        *size = processed;
+        best_utf16 = NULL;
+        found = 1;
+      } else {
+        free(output);
+      }
+    }
+    free(best_utf16);
   }
 
   SzArEx_Free(&db, &alloc.vt);

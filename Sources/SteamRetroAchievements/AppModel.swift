@@ -19,6 +19,7 @@ import WinSDK
     var update: (version: String, page: URL)?
     var updating = false
     @ObservationIgnored private var signInAttempt: Foundation.UUID?
+    @ObservationIgnored private var welcomed = false
 
     @ObservationIgnored let marker: DebugMarker
     @ObservationIgnored let steam: SteamConnection
@@ -102,8 +103,11 @@ import WinSDK
                 AppModel.notify("Restart Steam to finish setup", "Steam reads the setting Steam RetroAchievements needs only when it starts. On a Steam Deck, going back to Game Mode restarts it.")
             }
             #endif
-            // First run: put the sign-in dialog in front of the user as soon as Steam can show it (not for a library that only has PS3 games).
-            if state == .connected, credentials == nil { Task { await self.run("window.__sra.welcome()") } }
+            // First run: put the sign-in dialog in front of the user once per launch (not for a library that only has local games).
+            if state == .connected, credentials == nil, !welcomed {
+                welcomed = true
+                Task { await self.run("window.__sra.welcome()") }
+            }
         }
         steam.onError = { Log.error("steam: \($0)") }
         // The handler only hears about changes: show the starting state too, or a Steam that isn't open leaves the tray at "Starting".
@@ -111,20 +115,19 @@ import WinSDK
         steam.start()  // also while signed out: the Steam panel then shows the sign-in prompt
         Log.info("launched")
         Task {
-            // Again every few hours: at login the network is often not up yet, and the app then runs for weeks.
-            var release = await UpdateChecker.newerRelease()
-            while release == nil {
+            // Keep checking periodically even after finding an update so long-running instances notice newer releases too.
+            while !Task.isCancelled {
+                if let found = await UpdateChecker.newerRelease(), found.version != update?.version {
+                    update = found
+                    Log.info("update available: \(found.version) \(found.page)")
+                    #if os(Windows)
+                    Tray.update.withLock { $0 = found }
+                    #elseif os(Linux)
+                    AppModel.notify("Steam RetroAchievements \(found.version) is out", found.page.absoluteString)
+                    #endif
+                }
                 try? await Task.sleep(for: .seconds(3 * 3600))
-                release = await UpdateChecker.newerRelease()
             }
-            guard let found = release else { return }
-            update = found
-            Log.info("update available: \(found.version) \(found.page)")
-            #if os(Windows)
-            Tray.update.withLock { $0 = found }
-            #elseif os(Linux)
-            AppModel.notify("Steam RetroAchievements \(found.version) is out", found.page.absoluteString)
-            #endif
         }
     }
 
@@ -153,7 +156,10 @@ import WinSDK
         }
         credentials = c
         services = Services(credentials: c, dataDirectory: AppPaths.data)
-        _ = setOpenAtLogin(true)
+        // Enable Open at login on first sign-in only; respect an explicit user preference afterwards.
+        if !FileManager.default.fileExists(atPath: Self.loginPreferenceFile.path) {
+            _ = setOpenAtLogin(true)
+        }
         try? marker.ensure()
         #if os(Windows)
         updateTray()  // no longer "Sign in…"
@@ -171,8 +177,12 @@ import WinSDK
         #endif
     }
 
+    private static let loginPreferenceFile = AppPaths.data.appendingPathComponent("open-at-login-chosen")
+
     func setOpenAtLogin(_ on: Bool) -> Bool {
         do { try LoginItem.set(on) } catch { Log.error("login item: \(error)") }
+        try? FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
+        try? Data().write(to: Self.loginPreferenceFile)
         return LoginItem.isEnabled
     }
 
@@ -312,7 +322,15 @@ import WinSDK
     func installUpdate() async -> String? {
         guard let update, !updating else { return "An update is already running." }
         updating = true
-        defer { updating = false }
+        #if os(Windows)
+        Tray.updating.withLock { $0 = true }
+        #endif
+        defer {
+            updating = false
+            #if os(Windows)
+            Tray.updating.withLock { $0 = false }
+            #endif
+        }
         // Read now: once the running program is renamed aside, its reported path can be the aside name.
         let executable = AppPaths.executable
         do {
@@ -399,9 +417,11 @@ import WinSDK
         #else
         return await Task.detached {
             #if os(Windows)
+            // TopMost owner form keeps the picker in front of maximized Steam instead of spawning behind it.
+            let owner = "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false; WindowState='Minimized'}; $f.Show(); $f.Activate(); "
             let script = directory
-                ? "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
-                : "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"
+                ? "Add-Type -AssemblyName System.Windows.Forms; \(owner)$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.AutoUpgradeEnabled = $true; try { if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath } } finally { $f.Dispose() }"
+                : "Add-Type -AssemblyName System.Windows.Forms; \(owner)$d = New-Object System.Windows.Forms.OpenFileDialog; try { if ($d.ShowDialog($f) -eq 'OK') { $d.FileName } } finally { $f.Dispose() }"
             // PowerShell pipes text in the system's old code page otherwise, which garbles names like Pokémon.
             let utf8 = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
             let out = runProcess("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-STA", "-Command", utf8 + script])

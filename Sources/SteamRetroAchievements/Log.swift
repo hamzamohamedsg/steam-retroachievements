@@ -34,17 +34,28 @@ enum Log {
     static func error(_ s: String) { write("ERROR", s) }
 
     private static let queue = DispatchQueue(label: "steam-retroachievements.log")
+    /// Cap log size at 2 MiB; rotate to `.old` so long-running sessions never grow unbounded on disk.
+    private static let maxBytes: UInt64 = 2 << 20
+    nonisolated(unsafe) private static let formatter = ISO8601DateFormatter()
 
     private static func write(_ level: String, _ msg: String) {
-        let line = "\(ISO8601DateFormatter().string(from: Date())) \(level) \(msg)\n"
-        #if !os(macOS)
-        print(line, terminator: "")  // no menu bar here: the terminal is where people look
-        #endif
+        let now = Date()
         queue.async {
+            let line = "\(formatter.string(from: now)) \(level) \(msg)\n"
+            #if !os(macOS)
+            print(line, terminator: "")  // no menu bar here: the terminal is where people look
+            #endif
             let url = AppPaths.log
-            if !FileManager.default.fileExists(atPath: url.path) {
-                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+            let fm = FileManager.default
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? UInt64, size >= maxBytes {
+                let backup = url.appendingPathExtension("old")
+                try? fm.removeItem(at: backup)
+                try? fm.moveItem(at: url, to: backup)
+            }
+            if !fm.fileExists(atPath: url.path) {
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                _ = fm.createFile(atPath: url.path, contents: nil)
             }
             guard let h = try? FileHandle(forWritingTo: url) else { return }
             defer { try? h.close() }

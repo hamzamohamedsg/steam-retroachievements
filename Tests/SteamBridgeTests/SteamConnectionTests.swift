@@ -157,6 +157,22 @@ func markerRemovalContinuesPastFailures() throws {
 }
 #endif
 
+@Test func isPortTakenDistinguishesSteamLoginFromForeignServer() {
+    let t0 = Date(timeIntervalSince1970: 1_000)
+    // Sitting on Steam's login / 2FA window for >60s exposes Steam CEF targets without SharedJSContext: not portTaken.
+    let login = [CDPTarget(id: "1", title: "Sign in to Steam", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/1", url: "https://steamloopback.host/login")]
+    #expect(!SteamConnection.isPortTaken(fetched: .success(login), launched: t0, now: t0 + 120))
+
+    // Non-Steam DevTools target after 60s IS portTaken.
+    let foreign = [CDPTarget(id: "2", title: "My Node App", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/2", url: "http://127.0.0.1:8080/")]
+    #expect(!SteamConnection.isPortTaken(fetched: .success(foreign), launched: t0, now: t0 + 30))
+    #expect(SteamConnection.isPortTaken(fetched: .success(foreign), launched: t0, now: t0 + 120))
+
+    // Non-200 HTTP response (SteamError.portTaken) and non-JSON (DecodingError) are immediately portTaken.
+    #expect(SteamConnection.isPortTaken(fetched: .failure(SteamError.portTaken), launched: t0, now: t0 + 5))
+    #expect(SteamConnection.isPortTaken(fetched: .failure(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "html"))), launched: t0, now: t0 + 5))
+}
+
 @Test func windowsCommandLineQuotesLikeCommandLineToArgvW() {
     #expect(windowsCommandLine([#"C:\Windows\System32\tasklist.exe"#, "/FI", "IMAGENAME eq steam.exe", "/NH"])
         == #"C:\Windows\System32\tasklist.exe /FI "IMAGENAME eq steam.exe" /NH"#)

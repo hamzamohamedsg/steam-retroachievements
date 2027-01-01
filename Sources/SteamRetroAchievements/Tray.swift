@@ -19,6 +19,7 @@ enum Tray {
     static let uninstallCommand = 8
     static let steam = Mutex(SteamState.steamNotRunning)
     static let update = Mutex<(version: String, page: URL)?>(nil)
+    static let updating = Mutex(false)
 
     static func start() {
         Thread.detachNewThread { run() }
@@ -167,7 +168,10 @@ enum Tray {
         }
         if !items.isEmpty { _ = AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil) }
         if let version = update.withLock({ $0?.version }) {
-            "Update Now (\(version))".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(installCommand), $0) }
+            let busy = updating.withLock { $0 }
+            let label = busy ? "Updating…" : "Update Now (\(version))"
+            let flags = UINT(MF_STRING | (busy ? MF_GRAYED : 0))
+            label.withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, flags, UINT_PTR(installCommand), $0) }
             "Update available: \(version)".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(updateCommand), $0) }
         }
         "Uninstall…".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(uninstallCommand), $0) }

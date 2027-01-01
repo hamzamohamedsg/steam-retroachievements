@@ -143,12 +143,15 @@ public struct EmulatorLaunch: Equatable, Sendable {
     /// nil when the shortcut doesn't launch a supported emulator. Words after the Target's path are arguments too:
     /// Steam ROM Manager's "append arguments to executable" (EmuDeck's default) puts them there and leaves Launch Options empty.
     /// Launch Options with `%command%` get the Target in its place, so what comes before it is env vars and wrappers (gamemoderun, mangohud).
-    private static func isBareWindowsRPCS3(_ exe: String) -> Bool {
-        exe.dropFirst().hasPrefix(":") && !exe.contains("\"") && exe.lowercased().hasSuffix("rpcs3.exe")
+    /// An unquoted Windows path ending directly in an executable (no trailing arguments), e.g. `C:\Program Files\RetroArch\retroarch.exe`.
+    private static func isBareWindowsExe(_ exe: String) -> Bool {
+        guard exe.dropFirst().hasPrefix(":"), !exe.contains("\"") else { return false }
+        let lower = exe.lowercased()
+        return lower.hasSuffix(".exe") || lower.hasSuffix(".bat") || lower.hasSuffix(".cmd")
     }
 
     public static func parse(exe: String, launchOptions: String, backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> EmulatorLaunch? {
-        let target = isBareWindowsRPCS3(exe) ? [exe] : tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
+        let target = isBareWindowsExe(exe) ? [exe] : tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
         if let args = rpcs3AppArguments(target.first ?? exe) { return parse(exePath: "rpcs3", args: args) }
         let after = options.firstIndex(of: "%command%").map { options[($0 + 1)...] } ?? options[...]
         return parse(exePath: target.first ?? exe, args: Array(target.dropFirst() + after))
@@ -183,6 +186,24 @@ public struct EmulatorLaunch: Equatable, Sendable {
             guard let i = args.firstIndex(where: { !$0.hasPrefix("-") && !$0.contains("=") }) else { return nil }
             return parse(exePath: args[i], args: Array(args[(i + 1)...]))
         }
+        // Common Linux/macOS wrappers placed directly in Target.
+        if ["gamemoderun", "mangohud", "prime-run", "steam-run"].contains(lowerLast) {
+            guard let i = args.firstIndex(where: { !$0.hasPrefix("-") && !$0.contains("=") }) else { return nil }
+            return parse(exePath: args[i], args: Array(args[(i + 1)...]))
+        }
+        if lowerLast == "gamescope", let sep = args.firstIndex(of: "--"), sep + 1 < args.count {
+            return parse(exePath: args[sep + 1], args: Array(args[(sep + 2)...]))
+        }
+        if lowerLast == "firejail" {
+            guard let i = args.firstIndex(where: { !$0.hasPrefix("-") }) else { return nil }
+            return parse(exePath: args[i], args: Array(args[(i + 1)...]))
+        }
+        if ["sh", "bash", "zsh"].contains(lowerLast),
+           let c = args.firstIndex(of: "-c"), c + 1 < args.count {
+            let words = tokenize(args[c + 1], backslashEscapes: true)
+            guard let first = words.first else { return nil }
+            return parse(exePath: first, args: Array(words.dropFirst()))
+        }
         // EmuDeck for Windows: `cmd /k start … powershell … -Command "& {<launcher>.ps1 '<arg>' '<rom>'}" …`, or `powershell -File <launcher>.ps1 …`.
         if ["cmd", "cmd.exe", "powershell.exe", "pwsh.exe"].contains(lowerLast) {
             if let i = args.firstIndex(where: { $0.lowercased() == "-file" }), i + 1 < args.count {
@@ -203,10 +224,35 @@ public struct EmulatorLaunch: Equatable, Sendable {
         }
         let emulator: Emulator
         if ["open", "/usr/bin/open"].contains(exePath) {
-            guard let i = args.firstIndex(where: { $0 == "-a" }), i + 1 < args.count,
-                  let e = EmulatorFinder.match(args[i + 1], allowBareDolphin: true) else { return nil }
-            emulator = e
-            args = args.firstIndex(of: "--args").map { Array(args[($0 + 1)...]) } ?? []
+            let bundleMap: [String: Emulator] = [
+                "net.rpcs3.rpcs3": .rpcs3, "org.libretro.retroarch": .retroarch,
+                "org.duckstation.duckstation": .duckstation, "net.pcsx2.pcsx2": .pcsx2,
+                "org.dolphin-emu.dolphin": .dolphin, "org.ppsspp.ppsspp": .ppsspp, "org.flycast.flycast": .flycast,
+            ]
+            if let i = args.firstIndex(where: { $0 == "-a" }), i + 1 < args.count,
+               let e = EmulatorFinder.match(args[i + 1], allowBareDolphin: true) {
+                emulator = e
+                if let sep = args.firstIndex(of: "--args") {
+                    args = Array(args[(sep + 1)...])
+                } else {
+                    // `open -a App.app "/path/to/rom"` passes the file directly without `--args`.
+                    var rest = args
+                    rest.removeSubrange(i...(i + 1))
+                    args = rest.filter { !$0.hasPrefix("-") }
+                }
+            } else if let i = args.firstIndex(where: { $0 == "-b" }), i + 1 < args.count,
+                      let e = bundleMap[args[i + 1].lowercased()] ?? EmulatorFinder.match(args[i + 1], allowBareDolphin: true) {
+                emulator = e
+                if let sep = args.firstIndex(of: "--args") {
+                    args = Array(args[(sep + 1)...])
+                } else {
+                    var rest = args
+                    rest.removeSubrange(i...(i + 1))
+                    args = rest.filter { !$0.hasPrefix("-") }
+                }
+            } else {
+                return nil
+            }
         } else {
             guard let e = match(exePath) else { return nil }
             emulator = e
@@ -218,7 +264,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
             return flag.count > 2 && valueFlags.contains(flag.lowercased())
         }
 
-        var core: String?, explicitRom: String?, userID: String?
+        var core: String?, explicitRom: String?, elfPath: String?, userID: String?
         var positionals: [String] = []
         var i = 0
         while i < args.count {
@@ -231,11 +277,14 @@ public struct EmulatorLaunch: Equatable, Sendable {
                 core = String(a.dropFirst("--libretro=".count))
             } else if emulator == .dolphin, a.hasPrefix("--exec=") {
                 explicitRom = String(a.dropFirst("--exec=".count))
+            } else if emulator == .pcsx2, a.lowercased().hasPrefix("--elf=") {
+                elfPath = String(a.dropFirst("--elf=".count))
             } else if emulator == .rpcs3, a.hasPrefix("--user-id=") {
                 userID = String(a.dropFirst("--user-id=".count))
             } else if takesValue(a) {
                 if emulator == .retroarch, (a == "-L" || a == "--libretro"), i + 1 < args.count { core = args[i + 1] }
                 if emulator == .dolphin, (a == "-e" || a == "--exec"), i + 1 < args.count { explicitRom = args[i + 1] }
+                if emulator == .pcsx2, (a.lowercased() == "-elf" || a.lowercased() == "--elf"), i + 1 < args.count { elfPath = args[i + 1] }
                 if emulator == .rpcs3, a == "--last-savestate", i + 1 < args.count { explicitRom = args[i + 1] }  // by its game
                 if emulator == .rpcs3, a == "--user-id", i + 1 < args.count { userID = args[i + 1] }
                 i += 1
@@ -246,7 +295,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
         }
         // RPCS3 starts the first one and hands the rest to the game.
         let candidates = emulator == .rpcs3 ? Array(positionals.prefix(1)) : positionals
-        let rom = explicitRom.map(stripLegacyQuotes) ?? bestRomCandidate(candidates.map(stripLegacyQuotes))
+        let rom = explicitRom.map(stripLegacyQuotes) ?? bestRomCandidate(candidates.map(stripLegacyQuotes)) ?? elfPath.map(stripLegacyQuotes)
         return EmulatorLaunch(emulator: emulator, coreFile: core, romPath: rom, userID: userID)
     }
 
@@ -254,7 +303,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
     /// that can't be started by appending emulator arguments.
     static func extractLauncher(exe: String, launchOptions: String,
                                 backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> (emulator: Emulator, launcher: Launcher, isWrapperScript: Bool)? {
-        let target = isBareWindowsRPCS3(exe) ? [exe] : tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
+        let target = isBareWindowsExe(exe) ? [exe] : tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
         let after = options.firstIndex(of: "%command%").map { options[($0 + 1)...] } ?? options[...]
         return extractLauncher(exePath: target.first ?? exe, args: Array(target.dropFirst() + after))
     }

@@ -61,10 +61,10 @@ public enum SteamShortcuts {
                 guard rest.count >= 4 else { return out }
                 if depth == 2, name == "appid" { appid = rest.prefix(4).reversed().reduce(0) { $0 << 8 | UInt32($1) } }
                 rest = rest.dropFirst(4)
-            case 3, 4, 6:
+            case 3, 4, 5, 6:
                 guard rest.count >= 4 else { return out }
                 rest = rest.dropFirst(4)
-            case 7:
+            case 7, 10:
                 guard rest.count >= 8 else { return out }
                 rest = rest.dropFirst(8)
             default: return out

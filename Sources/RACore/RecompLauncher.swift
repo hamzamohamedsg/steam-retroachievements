@@ -141,7 +141,9 @@ enum RecompLauncher {
                       home: String = FileManager.default.homeDirectoryForCurrentUser.path,
                       env: [String: String] = ProcessInfo.processInfo.environment,
                       backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> Match? {
-        let bareWindowsExe = exe.dropFirst().hasPrefix(":") && !exe.contains("\"") && exe.lowercased().hasSuffix("recomplauncher.exe")
+        let lowerExe = exe.lowercased()
+        let bareWindowsExe = exe.dropFirst().hasPrefix(":") && !exe.contains("\"") && lowerExe.hasSuffix(".exe")
+            && (lowerExe.contains("recomplauncher") || lowerExe.contains("recomp launcher"))
         let target = bareWindowsExe ? [exe] : EmulatorLaunch.tokenize(exe, backslashEscapes: backslashEscapes)
         let options = EmulatorLaunch.tokenize(launchOptions, backslashEscapes: backslashEscapes)
         if let scriptPath = target.first, isScriptPath(scriptPath) {
@@ -165,18 +167,15 @@ enum RecompLauncher {
                   !token.contains("/"), !token.contains("\\"), !token.contains("..") else { return nil }
             launcher = (app, token, token)
         } else if let idx = tokens.firstIndex(where: { tok in
-            !tok.hasPrefix("-") && !(tok.contains("=") && !tok.contains("/") && !tok.contains("\\"))
-                && lastComponent(tok).lowercased().contains("recomplauncher")
+            let leaf = lastComponent(tok).lowercased()
+            return !tok.hasPrefix("-") && !(tok.contains("=") && !tok.contains("/") && !tok.contains("\\"))
+                && (leaf.contains("recomplauncher") || leaf.contains("recomp launcher"))
         }) {
             launcher = (idx, tokens[idx], nil)
         } else {
             return nil
         }
-        guard let l = launcher,
-              let play = tokens[(l.index + 1)...].firstIndex(of: "--play"),
-              play + 1 < tokens.count else { return nil }
-        let id = tokens[play + 1]
-        guard validID(id) else { return nil }
+        guard let l = launcher, let id = playArgument(in: tokens, after: l.index), validID(id) else { return nil }
         let data: URL
         let launchTarget: LaunchTarget?
         if let flatpakID = l.flatpakID {
@@ -194,6 +193,37 @@ enum RecompLauncher {
             }
         }
         return Match(id: id, dataDirectory: data, target: launchTarget)
+    }
+
+    /// Extracts `<id>` from `--play <id>` or `--play=<id>` after index `after`.
+    private static func playArgument(in tokens: [String], after: Int) -> String? {
+        for i in (after + 1)..<tokens.count {
+            let tok = tokens[i]
+            if tok == "--play", i + 1 < tokens.count { return tokens[i + 1] }
+            if tok.hasPrefix("--play=") { return String(tok.dropFirst("--play=".count)) }
+        }
+        return nil
+    }
+
+    /// Matches a shortcut pointing directly at a recompiled game's installed executable inside a known RecompLauncher library.
+    static func matchDirectExecutable(exe: String, in dataDirectories: [URL],
+                                      backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> Match? {
+        let lowerExe = exe.lowercased()
+        let bare = exe.dropFirst().hasPrefix(":") && !exe.contains("\"") && (lowerExe.hasSuffix(".exe") || lowerExe.hasSuffix(".bat"))
+        guard let rawPath = bare ? exe : EmulatorLaunch.tokenize(exe, backslashEscapes: backslashEscapes).first,
+              !rawPath.isEmpty else { return nil }
+        let resolvedExe = MatchStore.key(URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL.path)
+        for dataDir in dataDirectories where isFolder(dataDir) {
+            for game in loadLibrary(in: dataDir) {
+                let gameRoot = MatchStore.key(URL(fileURLWithPath: game.path).resolvingSymlinksInPath().standardizedFileURL.path)
+                guard !gameRoot.isEmpty else { continue }
+                let sep = gameRoot.hasSuffix("/") ? "" : "/"
+                if resolvedExe == gameRoot || resolvedExe.hasPrefix(gameRoot + sep) {
+                    return Match(id: game.id, dataDirectory: dataDir, target: nil)
+                }
+            }
+        }
+        return nil
     }
 
     static func flatpakDataDirectory(appID: String, home: String) -> URL {
@@ -288,10 +318,35 @@ enum RecompLauncher {
     }
 
     static func detectWindows(home: String, env: [String: String]) -> [DetectedLauncher] {
-        let base = env["LOCALAPPDATA"].flatMap { $0.isEmpty ? nil : $0 } ?? (home + #"\AppData\Local"#)
-        let exe = URL(fileURLWithPath: base).appendingPathComponent("RecompLauncher/recomplauncher.exe").path
-        guard isFile(exe), let data = portableDirectory(beside: exe) ?? defaultDataDirectory(home: home, env: env) else { return [] }
-        return [DetectedLauncher(dataDirectory: data, target: .program(exe))]
+        let local = env["LOCALAPPDATA"].flatMap { $0.isEmpty ? nil : $0 } ?? (home + #"\AppData\Local"#)
+        var dirs = [
+            URL(fileURLWithPath: local).appendingPathComponent("RecompLauncher"),
+            URL(fileURLWithPath: local).appendingPathComponent("Programs/RecompLauncher"),
+        ]
+        for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let base = env[key], !base.isEmpty {
+                dirs.append(URL(fileURLWithPath: base).appendingPathComponent("RecompLauncher"))
+            }
+        }
+        if let path = env["PATH"] {
+            for entry in path.split(separator: ";").map(String.init) where !entry.isEmpty {
+                dirs.append(URL(fileURLWithPath: entry))
+            }
+        }
+        var out = [DetectedLauncher](), seen = Set<String>()
+        let fm = FileManager.default
+        for dir in dirs {
+            let names = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
+            guard let match = names.first(where: {
+                let lower = $0.lowercased()
+                return lower.hasSuffix(".exe") && (lower.contains("recomplauncher") || lower.contains("recomp launcher"))
+            }) else { continue }
+            let exe = dir.appendingPathComponent(match).path
+            guard isFile(exe), let data = portableDirectory(beside: exe) ?? defaultDataDirectory(home: home, env: env),
+                  seen.insert(folderKey(data)).inserted else { continue }
+            out.append(DetectedLauncher(dataDirectory: data, target: .program(exe)))
+        }
+        return out
     }
 
     static func detectLinux(home: String, env: [String: String], systemDirectories: [String] = [],
@@ -551,12 +606,18 @@ enum RecompLauncher {
     private static func scriptGame(at path: String, home: String) -> (id: String, target: LaunchTarget?)? {
         guard let bytes = PS3File.read(URL(fileURLWithPath: path), limit: 65_536) else { return nil }
         let body = String(decoding: bytes, as: UTF8.self)
-        guard let line = body.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("exec ") }) else { return nil }
+        guard let line = body.split(whereSeparator: \.isNewline).map({ $0.drop(while: \.isWhitespace) }).first(where: { $0.hasPrefix("exec ") }) else { return nil }
         let args = EmulatorLaunch.tokenize(String(line.dropFirst(5)), backslashEscapes: true)
-        guard let play = args.firstIndex(of: "--play"), play > 0, play + 1 < args.count else { return nil }
-        let id = args[play + 1]
+        guard let playIdx = args.firstIndex(where: { $0 == "--play" || $0.hasPrefix("--play=") }), playIdx > 0 else { return nil }
+        let id: String
+        if args[playIdx] == "--play" {
+            guard playIdx + 1 < args.count else { return nil }
+            id = args[playIdx + 1]
+        } else {
+            id = String(args[playIdx].dropFirst("--play=".count))
+        }
         guard validID(id) else { return nil }
-        let prefix = Array(args[..<play])
+        let prefix = Array(args[..<playIdx])
         let target: LaunchTarget?
         if let fi = prefix.firstIndex(where: { lastComponent($0).lowercased() == "flatpak" }),
            let run = prefix[(fi + 1)...].firstIndex(of: "run"),
@@ -847,7 +908,7 @@ struct RecompAchievements: LocalSource {
         }
         let validIDs = Set(list.achievements.map(\.id))
         var states = [String: PS3File.State](), ranked = Set<String>(), unlocks = [Int: UnlockInfo]()
-        for u in store.unlocks where u.game == resolved && u.test == list.draft && validIDs.contains(u.id) {
+        for u in store.unlocks where followAlias(u.game, in: store) == resolved && u.test == list.draft && validIDs.contains(u.id) {
             let k = key(resolved, u.id)
             let isRanked = u.ranked ?? !u.casual
             let announceDate = (u.earlier || u.reason == "save_loaded" || u.at <= 0) ? nil : Date(timeIntervalSince1970: TimeInterval(u.at))
@@ -873,7 +934,7 @@ struct RecompAchievements: LocalSource {
         var bestByBoard = [String: BestResult]()
         if !list.draft && !list.leaderboards.isEmpty {
             let lowerByID = Dictionary(list.leaderboards.map { ($0.id, $0.lowerIsBetter) }) { a, _ in a }
-            for entry in store.lboards where entry.game == resolved {
+            for entry in store.lboards where followAlias(entry.game, in: store) == resolved {
                 guard let lowerIsBetter = lowerByID[entry.board] else { continue }
                 let isRanked = entry.session.flatMap { store.sessions[$0]?.ranked }
                 let candidate = BestResult(value: entry.value, ranked: isRanked, at: entry.at > 0 ? entry.at : nil)
@@ -986,17 +1047,34 @@ struct RecompAchievements: LocalSource {
         return p
     }
 
+    private func followAlias(_ start: String, in store: Store) -> String {
+        var current = start
+        var visited = Set<String>([current])
+        for _ in 0..<16 {
+            guard let next = store.alias[current], RecompLauncher.validID(next), visited.insert(next).inserted else { break }
+            current = next
+        }
+        return current
+    }
+
     private func resolveID(_ store: Store) -> String {
-        let id = store.alias[gameID].flatMap { RecompLauncher.validID($0) ? $0 : nil } ?? gameID
-        let hasOwn = readList(id) != nil
+        let id = followAlias(gameID, in: store)
+        let hasOwn = readList(id).map { !$0.achievements.isEmpty } == true
             || !(store.native[id]?.isEmpty ?? true)
-            || store.unlocks.contains { $0.game == id }
+            || store.unlocks.contains { followAlias($0.game, in: store) == id }
         guard !hasOwn else { return id }
         let prefix = id + "--"
-        let latest = store.sessions.values
-            .filter { $0.game.hasPrefix(prefix) && RecompLauncher.validID($0.game) }
-            .max { $0.started != $1.started ? $0.started < $1.started : $0.game < $1.game }
-        return latest?.game ?? id
+        if let latest = store.sessions.values
+            .filter({ $0.game.hasPrefix(prefix) && RecompLauncher.validID($0.game) })
+            .max(by: { $0.started != $1.started ? $0.started < $1.started : $0.game < $1.game }) {
+            return followAlias(latest.game, in: store)
+        }
+        if let unlocked = store.unlocks
+            .filter({ $0.game.hasPrefix(prefix) && RecompLauncher.validID($0.game) })
+            .max(by: { $0.at != $1.at ? $0.at < $1.at : $0.game < $1.game }) {
+            return followAlias(unlocked.game, in: store)
+        }
+        return id
     }
 
     private func readList(_ id: String) -> List? {
@@ -1030,7 +1108,7 @@ struct RecompAchievements: LocalSource {
                 }
             }
         }
-        if list.console?.lowercased() == "x360",
+        if (list.console == nil || list.console?.isEmpty == true || list.console?.lowercased() == "x360"),
            let origin = RecompLauncher.catalogOrigin(in: dataDirectory, id: id),
            !RecompLauncher.consoleName(origin).isEmpty {
             list.console = origin
@@ -1040,13 +1118,18 @@ struct RecompAchievements: LocalSource {
 
     // MARK: - JSON parsing (never reads `mine`)
 
-    /// A number, or one written as text. Every number in these files fits 32 bits (dates included), so points can be added up safely.
+    /// A number, or one written as text (decimal or 0x hex). Every number in these files fits 32 bits (dates included), so points can be added up safely.
     private struct FlexInt: Decodable {
         let value: Int
         init(from decoder: any Decoder) throws {
             let c = try decoder.singleValueContainer()
-            let number = (try? c.decode(Int.self)) ?? (try? c.decode(Double.self)).flatMap { Int(exactly: $0.rounded(.down)) }
-                ?? (try? c.decode(String.self)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            let number: Int? = (try? c.decode(Int.self))
+                ?? (try? c.decode(Double.self)).flatMap { Int(exactly: $0.rounded(.down)) }
+                ?? (try? c.decode(String.self)).flatMap { raw -> Int? in
+                    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if s.hasPrefix("0x") || s.hasPrefix("0X") { return Int(s.dropFirst(2), radix: 16) }
+                    return Int(s)
+                }
             guard let number, (0...Int(UInt32.max)).contains(number) else {
                 throw DecodingError.dataCorruptedError(in: c, debugDescription: "invalid number")
             }

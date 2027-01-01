@@ -1,6 +1,8 @@
 import Foundation
 #if os(macOS)
 import Darwin
+#elseif os(Windows)
+import WinSDK
 #elseif canImport(Glibc)
 import Glibc
 #elseif canImport(Musl)
@@ -81,7 +83,7 @@ actor CommunityAchievements {
         #if os(macOS)
         Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("community")
         #else
-        URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("community")
+        URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("community")
         #endif
     }
 
@@ -284,8 +286,14 @@ private final class LineReader: @unchecked Sendable {
 /// Keep each helper isolated from the app and its credentials. Extract only verified bytes
 /// to a private temporary directory, never launch an executable from the download cache.
 private final class CommunityReader {
+    #if os(Windows)
+    private var childProcess: HANDLE?
+    private var inputWrite: HANDLE?
+    private var outputRead: HANDLE?
+    #else
     private let process = Process(), input = Pipe(), output = Pipe()
     private let reader: LineReader
+    #endif
     private let temp = FileManager.default.temporaryDirectory.appendingPathComponent("sra-community-\(UUID().uuidString)")
 
     init(_ bytes: Data, directory: URL, steamApps: URL) throws {
@@ -305,6 +313,9 @@ private final class CommunityReader {
             guard LocalFile.isRegularFile(binary) else {
                 throw CommunityAchievements.Failure.invalidPackage
             }
+            #if os(Windows)
+            try startWindows(binary: binary, args: [directory.path, steamApps.path])
+            #else
             process.executableURL = binary
             process.arguments = [directory.path, steamApps.path]
             process.standardInput = input
@@ -318,15 +329,102 @@ private final class CommunityReader {
             #endif
             try process.run()
             reader = LineReader(output.fileHandleForReading)
+            #endif
         } catch {
+            #if os(Windows)
+            if let h = inputWrite { CloseHandle(h); inputWrite = nil }
+            if let h = outputRead { CloseHandle(h); outputRead = nil }
+            if let h = childProcess { TerminateProcess(h, 1); CloseHandle(h); childProcess = nil }
+            #else
             try? input.fileHandleForReading.close()
             try? input.fileHandleForWriting.close()
             try? output.fileHandleForReading.close()
             try? output.fileHandleForWriting.close()
+            #endif
             try? fm.removeItem(at: temp)
             throw error
         }
     }
+
+    #if os(Windows)
+    /// Spawns `Integration.exe` with CREATE_NO_WINDOW and an explicit handle list so no console window flashes and no unrelated handles leak.
+    private func startWindows(binary: URL, args: [String]) throws {
+        var inRead: HANDLE?, inWrite: HANDLE?, outRead: HANDLE?, outWrite: HANDLE?
+        guard CreatePipe(&inRead, &inWrite, nil, 0) else { throw CommunityAchievements.Failure.reader }
+        guard CreatePipe(&outRead, &outWrite, nil, 0) else {
+            CloseHandle(inRead); CloseHandle(inWrite)
+            throw CommunityAchievements.Failure.reader
+        }
+        defer { CloseHandle(inRead); CloseHandle(outWrite) }
+        SetHandleInformation(inRead, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+        SetHandleInformation(outWrite, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+
+        var size: SIZE_T = 0
+        InitializeProcThreadAttributeList(nil, 1, 0, &size)
+        guard size > 0 else { CloseHandle(inWrite); CloseHandle(outRead); throw CommunityAchievements.Failure.reader }
+        let mem = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
+        defer { mem.deallocate() }
+        let list = OpaquePointer(mem)
+        guard InitializeProcThreadAttributeList(list, 1, 0, &size) else { CloseHandle(inWrite); CloseHandle(outRead); throw CommunityAchievements.Failure.reader }
+        defer { DeleteProcThreadAttributeList(list) }
+
+        let handles = UnsafeMutablePointer<HANDLE?>.allocate(capacity: 2)
+        handles[0] = inRead; handles[1] = outWrite
+        defer { handles.deallocate() }
+        let handleListAttr: DWORD_PTR = 0x0002_0002  // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+        guard UpdateProcThreadAttribute(list, 0, handleListAttr, handles, SIZE_T(MemoryLayout<HANDLE?>.size * 2), nil, nil) else {
+            CloseHandle(inWrite); CloseHandle(outRead)
+            throw CommunityAchievements.Failure.reader
+        }
+
+        var si = STARTUPINFOEXW()
+        si.StartupInfo.cb = DWORD(MemoryLayout<STARTUPINFOEXW>.size)
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+        si.StartupInfo.hStdInput = inRead
+        si.StartupInfo.hStdOutput = outWrite
+        si.lpAttributeList = list
+
+        let exe = binary.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? binary.path
+        let cmdLine = ([exe] + args).map { arg -> String in
+            guard arg.isEmpty || arg.contains(where: { $0 == " " || $0 == "\t" || $0 == "\"" }) else { return arg }
+            var out = "\"", backslashes = 0
+            for ch in arg {
+                if ch == "\\" { backslashes += 1; continue }
+                out += String(repeating: "\\", count: ch == "\"" ? backslashes * 2 + 1 : backslashes) + String(ch)
+                backslashes = 0
+            }
+            return out + String(repeating: "\\", count: backslashes * 2) + "\""
+        }.joined(separator: " ")
+
+        var envBlock = [UInt16]()
+        for (k, v) in Self.sanitizedEnvironment().sorted(by: { $0.key < $1.key }) {
+            envBlock.append(contentsOf: "\(k)=\(v)".utf16)
+            envBlock.append(0)
+        }
+        envBlock.append(0)
+
+        var pi = PROCESS_INFORMATION()
+        let flags = DWORD(CREATE_NO_WINDOW) | DWORD(EXTENDED_STARTUPINFO_PRESENT) | DWORD(CREATE_UNICODE_ENVIRONMENT)
+        var wideCmd = Array(cmdLine.utf16) + [0]
+        let ok = withUnsafeMutablePointer(to: &si) {
+            $0.withMemoryRebound(to: STARTUPINFOW.self, capacity: 1) { startup in
+                wideCmd.withUnsafeMutableBufferPointer { cmd in
+                    envBlock.withUnsafeMutableBufferPointer { env in
+                        CreateProcessW(nil, cmd.baseAddress, nil, nil, true, flags, env.baseAddress, nil, startup, &pi)
+                    }
+                }
+            }
+        }
+        guard ok else {
+            CloseHandle(inWrite); CloseHandle(outRead)
+            throw CommunityAchievements.Failure.reader
+        }
+        CloseHandle(pi.hThread)
+        childProcess = pi.hProcess
+        inputWrite = inWrite
+        outputRead = outRead
+    }
+    #endif
 
     private static func sanitizedEnvironment() -> [String: String] {
         let env = ProcessInfo.processInfo.environment
@@ -337,7 +435,7 @@ private final class CommunityReader {
         ]
         var result = env.filter { allowed.contains($0.key.uppercased()) }
         // Share SRA's bundled Swift runtime DLLs without duplicating them inside each integration package.
-        let appDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().path
+        let appDir = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).deletingLastPathComponent().path
         let pathKey = result.keys.first { $0.caseInsensitiveCompare("PATH") == .orderedSame } ?? "PATH"
         result[pathKey] = result[pathKey].map { appDir + ";" + $0 } ?? appDir
         return result
@@ -355,15 +453,51 @@ private final class CommunityReader {
     }
 
     deinit {
+        #if os(Windows)
+        if let h = inputWrite { CloseHandle(h) }
+        if let h = outputRead { CloseHandle(h) }
+        if let h = childProcess {
+            if WaitForSingleObject(h, 200) != 0 { TerminateProcess(h, 1) }
+            CloseHandle(h)
+        }
+        #else
         try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
+        #endif
         try? FileManager.default.removeItem(at: temp)
     }
 
     func request(_ command: String) throws -> Data {
+        #if os(Windows)
+        guard let childProcess, let inputWrite, let outputRead,
+              WaitForSingleObject(childProcess, 0) == WAIT_TIMEOUT else { throw CommunityAchievements.Failure.reader }
+        let payload = Array((command + "\n").utf8)
+        var written: DWORD = 0
+        guard payload.withUnsafeBytes({ WriteFile(inputWrite, $0.baseAddress, DWORD(payload.count), &written, nil) }),
+              Int(written) == payload.count else { throw CommunityAchievements.Failure.reader }
+        let deadline = Date().addingTimeInterval(5)
+        var line = Data()
+        var byte: UInt8 = 0
+        while Date() < deadline {
+            var avail: DWORD = 0
+            guard PeekNamedPipe(outputRead, nil, 0, nil, &avail, nil) else { throw CommunityAchievements.Failure.reader }
+            if avail == 0 {
+                if WaitForSingleObject(childProcess, 0) != WAIT_TIMEOUT { throw CommunityAchievements.Failure.reader }
+                Thread.sleep(forTimeInterval: 0.01)
+                continue
+            }
+            var got: DWORD = 0
+            guard ReadFile(outputRead, &byte, 1, &got, nil), got == 1 else { throw CommunityAchievements.Failure.reader }
+            line.append(byte)
+            if line.count > 16 << 20 { throw CommunityAchievements.Failure.reader }
+            if byte == 10 { return line }
+        }
+        throw CommunityAchievements.Failure.reader
+        #else
         guard process.isRunning else { throw CommunityAchievements.Failure.reader }
         try input.fileHandleForWriting.write(contentsOf: Data((command + "\n").utf8))
         guard let line = reader.readLine(timeout: 5) else { throw CommunityAchievements.Failure.reader }
         return line
+        #endif
     }
 }

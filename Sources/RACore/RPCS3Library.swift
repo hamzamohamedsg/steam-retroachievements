@@ -133,7 +133,12 @@ struct RPCS3Library {
                 return (try? JSONDecoder().decode(String.self, from: Data(v.utf8))) ?? String(v.dropFirst().dropLast())
             }
             if v.count >= 2, v.hasPrefix("'"), v.hasSuffix("'") { return v.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'") }
-            return v.components(separatedBy: " #")[0]
+            // Preserve paths like `D:\PS3\Game #1\`; only strip a trailing inline YAML comment when nothing path-like follows.
+            if let comment = v.range(of: " #", options: .backwards), !v[comment.upperBound...].contains(where: { $0 == "/" || $0 == "\\" }) {
+                let tail = v[comment.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !tail.isEmpty, !(tail.first?.isNumber == true) { return String(v[..<comment.lowerBound]).trimmingCharacters(in: .whitespaces) }
+            }
+            return v
         }
         var map = [String: String]()
         for line in text.split(whereSeparator: \.isNewline) {
@@ -169,38 +174,39 @@ struct RPCS3Library {
         var root = path
         if bootFiles.contains(root.lastPathComponent.uppercased()) { root.deleteLastPathComponent() }
         if root.lastPathComponent.uppercased() == "USRDIR" { root.deleteLastPathComponent() }
-        return PS3File.exists(root.appendingPathComponent("PS3_GAME/PARAM.SFO")) ? root.appendingPathComponent("PS3_GAME") : root
+        let ps3Game = PS3File.child(root, named: "PS3_GAME")
+        return PS3File.exists(PS3File.child(ps3Game, named: "PARAM.SFO")) ? ps3Game : root
     }
 
     /// A game's folder, the folder of its disc, its EBOOT.BIN or its disc image.
     func game(at path: URL) -> RPCS3Game? {
-        let root = Self.root(of: path), info = root.appendingPathComponent("PARAM.SFO")
+        let root = Self.root(of: path), info = PS3File.child(root, named: "PARAM.SFO")
         let image = PS3Disc(root)?.image
         // Any other console's disc image: one look is enough.
-        if image != nil, root.lastPathComponent != "PS3_GAME" { return nil }
+        if image != nil, root.lastPathComponent.uppercased() != "PS3_GAME" { return nil }
         let sfo = PS3File.read(info).flatMap(PS3File.sfo)
         // An encrypted image whose details can't be read: RPCS3, which has the key, lists it by serial.
         let same = { (url: URL) in MatchStore.key(url.resolvingSymlinksInPath().path) }
         let listed = sfo == nil ? image.flatMap { image in registered.first { same(URL(fileURLWithPath: $0.value)) == same(image) }?.key } : nil
         guard let serial = sfo?["TITLE_ID"] ?? listed, Self.validSerial(serial),
               listed != nil || Self.categories.contains(sfo?["CATEGORY"] ?? "") && sfo?["BOOTABLE"] != "0" else { return nil }
-        let folder = root.appendingPathComponent("USRDIR"), files = PS3File.children(folder)
+        let folder = PS3File.child(root, named: "USRDIR"), files = PS3File.children(folder)
         // Exactly these names first: on Linux, RPCS3 finds a lowercase eboot.bin only when it's named in full.
         guard let program = Self.bootFiles.lazy.compactMap({ name in files.first { $0 == name } ?? files.first { $0.uppercased() == name } }).first else { return nil }
         let named = sfo?["TITLE_" + language] ?? sfo?["TITLE"] ?? image.map { Titles.display(Titles.clean($0.lastPathComponent)) } ?? serial
         let title = named.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let localized = root.appendingPathComponent("ICON0_\(language).PNG")
-        let icon = PS3File.exists(localized) ? localized : root.appendingPathComponent("ICON0.PNG")
+        let localized = PS3File.child(root, named: "ICON0_\(language).PNG")
+        let icon = PS3File.exists(localized) ? localized : PS3File.child(root, named: "ICON0.PNG")
         // Updates can add trophies to a disc which shipped without any.
         let patch = hdd.appendingPathComponent("game/" + serial)
         var roots = [root]
-        if patch != root, let bytes = PS3File.read(patch.appendingPathComponent("PARAM.SFO")),
+        if patch != root, let bytes = PS3File.read(PS3File.child(patch, named: "PARAM.SFO")),
            let update = PS3File.sfo(bytes), update["CATEGORY"] == "GD", update["TITLE_ID"] == serial { roots.append(patch) }
         var sets = [String: URL]()
         for base in roots {
-            let folder = base.appendingPathComponent("TROPDIR")
+            let folder = PS3File.child(base, named: "TROPDIR")
             for id in PS3File.children(folder) where id.range(of: #"^[A-Za-z0-9]{9}_[0-9]{2}$"#, options: .regularExpression) != nil {
-                let archive = folder.appendingPathComponent(id + "/TROPHY.TRP")
+                let archive = PS3File.child(folder.appendingPathComponent(id), named: "TROPHY.TRP")
                 // Like RPCS3, the disc's own when the update has only an empty folder for it.
                 if sets[id] == nil || PS3File.exists(archive) { sets[id] = archive }
             }
@@ -240,7 +246,7 @@ struct RPCS3Library {
         let url = vfs.hasPrefix("dev_hdd0/game/") ? hdd.appendingPathComponent(String(vfs.dropFirst(9))) : URL(fileURLWithPath: path)
         if let game = game(at: url) { return game }
         // The program of a game's update: RPCS3 starts the game it belongs to.
-        guard let update = PS3File.read(Self.root(of: url).appendingPathComponent("PARAM.SFO")).flatMap(PS3File.sfo),
+        guard let update = PS3File.read(PS3File.child(Self.root(of: url), named: "PARAM.SFO")).flatMap(PS3File.sfo),
               update["CATEGORY"] == "GD", let id = update["TITLE_ID"], Self.validSerial(id) else { return nil }
         return resolve(id)
     }
@@ -260,7 +266,7 @@ struct RPCS3Library {
             }
             guard depth > 0 else { return }
             let names = PS3File.children(root)
-            if names.contains("PARAM.SFO") { return }
+            if names.contains(where: { $0.caseInsensitiveCompare("PARAM.SFO") == .orderedSame }) { return }
             for name in names where !name.hasPrefix(".") && name != "dev_hdd0" {
                 let child = root.appendingPathComponent(name)
                 var dir: ObjCBool = false

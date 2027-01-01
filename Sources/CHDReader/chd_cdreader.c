@@ -147,12 +147,21 @@ static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterato
   }
 
   int pick = -1;
-  for (int i = 0; i < count; i++) {
-    if (wanted == RC_HASH_CDTRACK_FIRST_DATA ? (pick < 0 && tracks[i].is_data) :
-        wanted == RC_HASH_CDTRACK_LAST ? 1 :
-        wanted == RC_HASH_CDTRACK_LARGEST ? (pick < 0 || tracks[i].frames > tracks[pick].frames) :
-        wanted == (uint32_t)i + 1)
-      pick = i;
+  if (wanted == RC_HASH_CDTRACK_FIRST_OF_SECOND_SESSION) {
+    /* Multi-session CHDs (e.g. Jaguar CD) start session 2 with a large leadout+leadin pregap (>= 11400 frames);
+     * fall back to track 2 when track 1 is an audio track. */
+    for (int i = 1; i < count; i++) {
+      if (tracks[i].pregap >= 11400) { pick = i; break; }
+    }
+    if (pick < 0 && count >= 2 && !tracks[0].is_data) pick = 1;
+  } else {
+    for (int i = 0; i < count; i++) {
+      if (wanted == RC_HASH_CDTRACK_FIRST_DATA ? (pick < 0 && tracks[i].is_data) :
+          wanted == RC_HASH_CDTRACK_LAST ? 1 :
+          wanted == RC_HASH_CDTRACK_LARGEST ? (pick < 0 || tracks[i].frames > tracks[pick].frames) :
+          wanted == (uint32_t)i + 1)
+        pick = i;
+    }
   }
   if (pick < 0 || header->hunkbytes == 0 || header->hunkbytes > MAX_HUNK_BYTES || header->hunkbytes % h->frame_bytes != 0) { close_track(h); return NULL; }
 
@@ -186,7 +195,8 @@ static size_t read_sector(void* track_handle, uint32_t sector, void* buffer, siz
       h->hunk_number = hunk;
     }
 
-    size_t count = requested_bytes < 2048 ? requested_bytes : 2048;
+    size_t sector_bytes = h->track.is_data ? 2048 : (h->frame_bytes >= 2352 ? 2352 : h->frame_bytes);
+    size_t count = requested_bytes < sector_bytes ? requested_bytes : sector_bytes;
     memcpy(out + total, h->hunk + (frame % h->frames_per_hunk) * h->frame_bytes + h->track.data_offset, count);
     total += count;
     requested_bytes -= count;

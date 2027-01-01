@@ -1888,3 +1888,51 @@ test("a page with nothing to show yet asks for the pictures it shows first", asy
   }
   assert.deepEqual(asked.map((p) => [p.artwork, p.first]), [[false, true], [false, false]]);
 });
+
+test("window.__sra.update accepts Recomp pack subgame updates and rejects unrelated games", async () => {
+  const c = client();
+  c.steamUI.achievementStore = () => ({ m_mapMyAchievements: new Map(), m_mapGlobalAchievements: new Map() });
+  c.w.appStore.m_mapApps.set(77, { appid: 77, app_type: 1073741824 });
+  const packPage = {
+    appid: 77,
+    payload: { state: "noSet", provider: "recomp", game: { localID: "recomp:pack", title: "Pack", details: [] }, achievements: [] },
+  };
+  c.pages.set(77, packPage);
+  c.setCurrent(null);
+
+  // Pack resolves from recomp:pack -> recomp:pack--a: update must be accepted into page.payload.
+  const subPayload = {
+    state: "matched", provider: "recomp",
+    game: { localID: "recomp:pack--a", title: "Pack A", details: [] },
+    summary: { text: "1/1 (100%)", percent: 100, pointsText: "10 / 10 points" },
+    achievements: [{ localID: "recomp:pack--a:1", title: "One", description: "Done", points: 10, unlocked: true, hardcore: true, badgeURL: "", icon: "trophy" }],
+  };
+  await c.w.__sra.update({ appid: 77, payload: subPayload });
+  assert.equal(c.pages.get(77).payload.game.localID, "recomp:pack--a");
+
+  // Unrelated game ID must still be rejected.
+  const otherPayload = {
+    state: "matched", provider: "recomp",
+    game: { localID: "recomp:other", title: "Other", details: [] },
+    achievements: [],
+  };
+  await c.w.__sra.update({ appid: 77, payload: otherPayload });
+  assert.equal(c.pages.get(77).payload.game.localID, "recomp:pack--a");
+});
+
+test("bpmInfo guards missing achievement points against NaN", () => {
+  const c = client(), { doc, makeNode } = makeDoc();
+  c.w.CSS = { escape: (s) => s };
+  const host = makeNode("div"), inner = makeNode("div");
+  inner.className = "cqJul5CqzuU-";
+  host.append(inner);
+  const p = {
+    state: "matched", provider: "recomp",
+    game: { localID: "recomp:g", title: "Game", consoleName: "PC", details: [] },
+    achievements: [{ localID: "recomp:g:1", title: "A", description: "B", unlocked: false }],
+  };
+  c.setCurrent({ appid: 10, bpm: true, payload: p });
+  c.bpmInfo(host, p);
+  assert.doesNotMatch(textOf(inner), /NaN/);
+  assert.match(textOf(inner), /worth 0 points/);
+});

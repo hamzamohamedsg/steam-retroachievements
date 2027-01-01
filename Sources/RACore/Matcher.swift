@@ -54,22 +54,26 @@ public actor Matcher {
                 if byID[game.id] == nil { byID[game.id] = i }
                 for hash in game.hashes where byHash[hash] == nil { byHash[hash] = i }
                 if game.title.contains("[Subset - "), Titles.subsetName(game.title) != nil {
-                    extras[Titles.family(game.title), default: []].append(game)
+                    for fam in Titles.families(game.title) { extras[fam, default: []].append(game) }
                 }
             }
         }
 
         func subsets(_ gameId: Int) -> [RAGameListEntry] {
             guard !extras.isEmpty, let i = byID[gameId], Titles.subsetName(list[i].title) == nil else { return [] }
-            return (extras[Titles.family(list[i].title)] ?? []).sorted { $0.id < $1.id }
+            var seen = Set<Int>(), out: [RAGameListEntry] = []
+            for fam in Titles.families(list[i].title) {
+                for sub in extras[fam] ?? [] where seen.insert(sub.id).inserted { out.append(sub) }
+            }
+            return out.sorted { $0.id < $1.id }
         }
 
         func baseID(_ gameId: Int) -> Int? {
             guard let i = byID[gameId] else { return nil }
             let title = list[i].title
             guard title.contains("[Subset - "), Titles.subsetName(title) != nil else { return gameId }
-            let key = Titles.family(title)
-            return list.first { !$0.title.contains("[Subset - ") && Titles.family($0.title) == key }?.id ?? gameId
+            let keys = Titles.families(title)
+            return list.first { !$0.title.contains("[Subset - ") && !Titles.families($0.title).isDisjoint(with: keys) }?.id ?? gameId
         }
 
         func bestMatch(_ keys: Set<String>) -> RAGameListEntry? {
@@ -80,8 +84,13 @@ public actor Matcher {
     }
 
     private var catalogs: [Int: Catalog] = [:]
-    private func catalog(_ consoleId: Int) async throws -> Catalog {
-        let list = try await ra.gameList(consoleId: consoleId)
+    private func catalog(_ consoleId: Int, refresh: Bool = false) async throws -> Catalog {
+        let list: [RAGameListEntry]
+        if refresh, let cached = ra as? CachedRA {
+            list = try await cached.gameList(consoleId: consoleId, maxAge: CachedRA.refreshListMaxAge)
+        } else {
+            list = try await ra.gameList(consoleId: consoleId)
+        }
         // CachedRA returns the same array storage until the next refresh.
         if let saved = catalogs[consoleId], saved.list == list { return saved }
         let next = Catalog(list)
@@ -95,23 +104,36 @@ public actor Matcher {
         var consoles: [Int]
         var size: Int64
         var modified: Double
-        var fingerprints: [ConsoleHash] = []
+        var hashesByConsole: [Int: String] = [:]
 
-        func hash(for console: Int) -> String? { fingerprints.first { $0.consoleId == console }?.hash ?? hash }
+        var hasAnyHash: Bool { hash != nil || !hashesByConsole.isEmpty }
+        func hash(for console: Int) -> String? { hashesByConsole[console] ?? (consoles.count <= 1 ? hash : nil) }
     }
 
-    public func resolve(_ s: ShortcutInfo) async throws -> Resolution {
+    public func resolve(_ s: ShortcutInfo, refreshLists: Bool = false) async throws -> Resolution {
         guard let launch = EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions), launch.emulator != .rpcs3 else { return .notEmulator }
         guard let rom = launch.romPath else { return .noRom }
         let record = store.record(romPath: rom)
         let state = romState(rom, launch, preferred: record?.manual == true ? record?.consoleId : nil)
         // A different ROM under the same path gets a fresh automatic match. Manual choices stick.
-        if let record, record.manual || state.hash == nil || record.hash == state.hash(for: record.consoleId) {
+        if let record, record.manual || !state.hasAnyHash || record.hash == state.hash(for: record.consoleId) {
             let console = record.consoleId
             var id = record.gameId
-            if !record.manual { id = try await catalog(console).baseID(id) ?? id }
-            let verified = try await verification(state, gameId: id, consoleId: console)
-            if store.record(romPath: rom) != record { return try await resolve(s) }
+            if !record.manual { id = try await catalog(console, refresh: refreshLists).baseID(id) ?? id }
+            let verified = try await verification(state, gameId: id, consoleId: console, refresh: refreshLists)
+            if store.record(romPath: rom) != record { return try await resolve(s, refreshLists: refreshLists) }
+            // Re-check hash lookup for automatic name-only matches whose ROM hash RA may have since added.
+            if !record.manual, verified == .unrecognizedHash, state.hasAnyHash {
+                for candidate in state.consoles {
+                    guard let hash = state.hash(for: candidate) else { continue }
+                    let games = try await catalog(candidate, refresh: refreshLists)
+                    if store.record(romPath: rom) != record { return try await resolve(s, refreshLists: refreshLists) }
+                    if let i = games.byHash[hash], let matchedId = games.baseID(games.list[i].id) {
+                        try? save(rom, matchedId, candidate, manual: false, state)
+                        return .matched(gameId: matchedId, consoleId: candidate, verification: .verified)
+                    }
+                }
+            }
             if id != record.gameId || record.hash != state.hash(for: console) || record.size != state.size || record.modified != state.modified {
                 try? save(rom, id, console, manual: record.manual, state)
             }
@@ -120,9 +142,9 @@ public actor Matcher {
 
         for console in state.consoles {
             guard let hash = state.hash(for: console) else { continue }
-            let games = try await catalog(console)
+            let games = try await catalog(console, refresh: refreshLists)
             // A choice made while RA was answering takes priority over the automatic match.
-            if store.record(romPath: rom)?.manual == true { return try await resolve(s) }
+            if store.record(romPath: rom)?.manual == true { return try await resolve(s, refreshLists: refreshLists) }
             if let i = games.byHash[hash], let id = games.baseID(games.list[i].id) {
                 try? save(rom, id, console, manual: false, state)
                 return .matched(gameId: id, consoleId: console, verification: .verified)
@@ -131,8 +153,8 @@ public actor Matcher {
 
         let keys = Titles.keys(name: s.name, rom: rom)
         for console in state.consoles {
-            let games = try await catalog(console)
-            if store.record(romPath: rom)?.manual == true { return try await resolve(s) }
+            let games = try await catalog(console, refresh: refreshLists)
+            if store.record(romPath: rom)?.manual == true { return try await resolve(s, refreshLists: refreshLists) }
             if let best = games.bestMatch(keys) {
                 try? save(rom, best.id, console, manual: false, state)
                 return .matched(gameId: best.id, consoleId: console, verification: state.base)
@@ -182,23 +204,43 @@ public actor Matcher {
         // Unchanged file with a stored fingerprint: skip hashing, disc images are slow to read.
         if let r = store.record(romPath: rom), preferred == nil || preferred == r.consoleId,
            r.size == size, r.modified == modified, meta != nil, let h = r.hash {
-            return RomState(hash: h, base: .unrecognizedHash, consoles: [r.consoleId], size: size, modified: modified)
+            return RomState(hash: h, base: .unrecognizedHash, consoles: [r.consoleId], size: size, modified: modified, hashesByConsole: [r.consoleId: h])
         }
         let fps = hasher.allFingerprints(romPath: rom)
         let consoles = preferred.map { [$0] } ?? Consoles.candidates(emulator: launch.emulator, coreFile: launch.coreFile, fingerprints: fps)
-        let result: HashResult = consoles.first.map { c in fps.first { $0.consoleId == c }.map { .hash($0.hash) } ?? hasher.fingerprint(romPath: rom, consoleId: c) }
-            ?? hasher.fingerprint(romPath: rom, consoleId: 0)
-        switch result {
-        case .hash(let h): return RomState(hash: h, base: .unrecognizedHash, consoles: consoles, size: size, modified: modified, fingerprints: fps)
-        case .unsupportedFormat: return RomState(hash: nil, base: .unchecked, consoles: consoles, size: size, modified: modified)
-        case .unreadable(.missing): return RomState(hash: nil, base: .missing, consoles: consoles, size: size, modified: modified)
-        case .unreadable(.blocked): return RomState(hash: nil, base: .blocked, consoles: consoles, size: size, modified: modified)
+        var hashesByConsole: [Int: String] = [:]
+        var firstHash: String?
+        var fallbackBase: Verification = .unchecked
+        func fingerprintHash(for console: Int) -> String? {
+            if let exact = fps.first(where: { $0.consoleId == console }) { return exact.hash }
+            return fps.first(where: { Consoles.equivalentConsoles(for: $0.consoleId).contains(console) })?.hash
         }
+        let toTry = consoles.isEmpty ? [0] : consoles
+        for c in toTry {
+            if c > 0, let h = fingerprintHash(for: c) {
+                hashesByConsole[c] = h
+                if firstHash == nil { firstHash = h }
+                continue
+            }
+            switch hasher.fingerprint(romPath: rom, consoleId: c) {
+            case .hash(let h):
+                if c > 0 { hashesByConsole[c] = h }
+                if firstHash == nil { firstHash = h }
+            case .unsupportedFormat:
+                break
+            case .unreadable(.missing):
+                return RomState(hash: nil, base: .missing, consoles: consoles, size: size, modified: modified)
+            case .unreadable(.blocked):
+                return RomState(hash: nil, base: .blocked, consoles: consoles, size: size, modified: modified)
+            }
+        }
+        if firstHash != nil { fallbackBase = .unrecognizedHash }
+        return RomState(hash: firstHash, base: fallbackBase, consoles: consoles, size: size, modified: modified, hashesByConsole: hashesByConsole)
     }
 
-    private func verification(_ state: RomState, gameId: Int, consoleId: Int) async throws -> Verification {
+    private func verification(_ state: RomState, gameId: Int, consoleId: Int, refresh: Bool = false) async throws -> Verification {
         guard let hash = state.hash(for: consoleId) else { return state.base }
-        let games = try await catalog(consoleId)
+        let games = try await catalog(consoleId, refresh: refresh)
         if let i = games.byID[gameId], games.list[i].hashes.contains(hash) { return .verified }
         return games.subsets(gameId).contains { $0.hashes.contains(hash) } ? .verified : .unrecognizedHash
     }

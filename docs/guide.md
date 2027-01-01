@@ -50,7 +50,7 @@ The details behind the [README](../README.md).
 
 You can add games any of these ways:
 
-- **Add Games dialog:** click the **Add Games** button next to Steam's own "Add a Game" (or **Add Games…** in the macOS menu bar). It scans a folder (the one you scanned last, until you type another), using one subfolder per console (`snes`, `psx`, `gba`, …), picks an installed emulator for each game, and adds the games to Steam in one go.
+- **Add Games dialog:** click the **Add Games** button next to Steam's own "Add a Game" (or **Add Games…** in the macOS menu bar). It scans your ROM folders (starting with `~/ROMs` or EmuDeck's folder, plus any others you add), using one subfolder per console (`snes`, `psx`, `gba`, …), picks an installed emulator for each game, and adds the games to Steam in one go.
   - On Linux it finds emulators on your `PATH`, in `~/.local/bin`, `~/bin` and `/opt`, Flathub installs, and AppImages in `~/Applications` (where EmuDeck puts them), `~/AppImages`, `~/Downloads` or on the Desktop.
   - On Windows it looks in `Program Files`, `AppData`, your user folder, folders like `D:\Emulators`, `D:\Games\PCSX2` or `D:\PCSX2`, EmuDeck, RetroBat, LaunchBox, Scoop, Steam's own RetroArch, and on your `PATH`. The program can have any of its usual names (`pcsx2.exe`, `pcsx2-qtx64-avx2.exe`, …), and inside an `Emulators` folder its own folder can be called anything (`D:\Emulators\PS2`).
   - An emulator one of your Steam games already uses is found wherever it is. For any other place, or a program you renamed to something else, click **Locate…** next to the emulator in Settings.
@@ -155,7 +155,7 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 
 ## When something looks wrong
 
-- **"Couldn't check this ROM version":** the app couldn't fingerprint this file, so it matched the game by name. This happens with a Wii `.rvz`, a `.rvz` packed with bzip2, a `.chd` it can't read, and a `.zip` or `.7z` that is damaged, password-protected or over 512 MiB unpacked. Your emulator can still unlock achievements.
+- **"Couldn't check this ROM version":** the app couldn't fingerprint this file, so it matched the game by name. This happens with compressed or encrypted formats rcheevos doesn't hash directly (Wii `.rvz` / `.wbfs`, bzip2 `.rvz`, `.gcz`/`.ciso`/`.nkit.iso`, `.cso`/`.zso`, `.iso.gz`, PS1 `.pbp`, encrypted 3DS ROMs, unreadable `.chd`), and `.zip` or `.7z` archives that are damaged, password-protected, or over 512 MiB unpacked. Your emulator can still unlock achievements.
 - **"RetroAchievements doesn't recognize this ROM version":** this exact ROM isn't one RetroAchievements supports, so the emulator won't unlock achievements for it.
 - **Subsets:** when a game has RetroAchievements subsets (Bonus, Time Attack…), the achievements panel shows an icon for each under "Subsets", and clicking one opens Steam's achievements page with only that subset. The icons above the list switch between the game and each subset. A subset never counts toward the game's totals: 100% is the game's own set.
 - **"Trophy data is incomplete or busy" or "Trophy information unavailable" (PS3):** the app couldn't read this game's trophy files. Start the game in RPCS3 once and quit it, then click **Try Again**.

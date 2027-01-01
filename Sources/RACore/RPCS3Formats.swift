@@ -104,9 +104,20 @@ enum PS3File {
         }
 
         subscript(name: String) -> Data? {
-            guard let range = files[name], range.count <= 2 << 20 else { return nil }
+            let range = files[name] ?? files.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+            guard let range, range.count <= 2 << 20 else { return nil }
             return Data(bytes[range])
         }
+    }
+
+    /// Exact child first; on case-sensitive filesystems (Linux), falls back to a case-insensitive directory entry match.
+    static func child(_ dir: URL, named name: String) -> URL {
+        let exact = dir.appendingPathComponent(name)
+        if exists(exact) { return exact }
+        if let hit = children(dir).first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            return dir.appendingPathComponent(hit)
+        }
+        return exact
     }
 }
 
@@ -122,7 +133,7 @@ struct PS3Disc {
         init?(_ image: URL) {
             if image.pathExtension.lowercased() == "chd" {
                 file = nil
-                chd = chd_image_open(image.path)
+                chd = image.withUnsafeFileSystemRepresentation { $0.flatMap { chd_image_open($0) } }
                 if chd == nil { return nil }
             } else {
                 chd = nil
@@ -246,13 +257,23 @@ final class TrophyMetadata: NSObject, XMLParserDelegate {
     private var root = false
 
     static func parse(_ bytes: Data) -> TrophyMetadata? {
-        guard String(data: bytes, encoding: .utf8)?.contains("<!DOCTYPE") == false else { return nil }
+        guard !containsDoctype(bytes) else { return nil }
         let document = TrophyMetadata()
         let parser = XMLParser(data: bytes)
         parser.shouldResolveExternalEntities = false
         parser.delegate = document
         guard parser.parse(), parser.parserError == nil, document.root, !document.entries.isEmpty else { return nil }
         return document
+    }
+
+    /// Rejects DTD declarations across UTF-8, UTF-16 (LE/BE), and legacy single-byte encodings without dropping valid non-UTF-8 SFM files.
+    private static func containsDoctype(_ bytes: Data) -> Bool {
+        if let s = String(data: bytes, encoding: .utf8) ?? String(data: bytes, encoding: .utf16)
+            ?? String(data: bytes, encoding: .utf16LittleEndian) ?? String(data: bytes, encoding: .utf16BigEndian) {
+            if s.range(of: "<!DOCTYPE", options: .caseInsensitive) != nil { return true }
+        }
+        // Fallback byte scan for Shift-JIS / ISO-8859-1 or mixed-encoding XML.
+        return bytes.range(of: Data("<!DOCTYPE".utf8)) != nil || bytes.range(of: Data("<!doctype".utf8)) != nil
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,

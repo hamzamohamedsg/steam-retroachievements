@@ -2145,7 +2145,7 @@
     if (!box) return [];
     const notice = box.previousElementSibling;
     if (notice) { notice.style.display = "none"; notice.setAttribute("data-sra-hid", ""); }
-    const g = p.game, total = p.achievements.length, points = p.achievements.reduce((n, r) => n + r.points, 0), subsets = p.subsets?.length ?? 0;
+    const g = p.game, total = p.achievements.length, points = p.achievements.reduce((n, r) => n + (r.points ?? 0), 0), subsets = p.subsets?.length ?? 0;
     const about = isPS3(p) ? p.summary?.text ?? p.message
       : hasTrophies(p) ? `${num(total)} ${total === 1 ? "trophy" : "trophies"}${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.`
       : [total ? `${num(total)} achievement${total === 1 ? "" : "s"} worth ${num(points)} points${isRecomp(p) ? "" : " on RetroAchievements"}${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.` : p.message,
@@ -3247,8 +3247,14 @@
     syncCommunity();
     try {
       acceptCommunity(await call("configureCommunity", { appid, enabled }, 120000));
-    } catch (_) {
-      communityErrors.set(appid, enabled ? "Couldn’t enable. Try again." : "Couldn’t disable. Try again.");
+    } catch (e) {
+      const msg = String(e?.message ?? "");
+      const friendly = msg === "community:unavailable" ? "Couldn’t find this game’s Steam install or reach GitHub. Check your connection and try again."
+        : msg === "community:invalidPackage" ? "Downloaded package failed verification. Try again later."
+        : msg === "community:busy" ? "Already updating this game. Wait a moment."
+        : msg === "community:reader" ? "Couldn’t start the achievement reader. Check the log for details."
+        : enabled ? "Couldn’t enable. Try again." : "Couldn’t disable. Try again.";
+      communityErrors.set(appid, friendly);
     } finally {
       changing.delete(appid);
       if (!disposed) syncCommunity();
@@ -3488,6 +3494,14 @@
           ps3Error]);
       }
       if (s.recomp) {
+        const recompError = el(doc, "div", { class: "sra-error", role: "alert" });
+        const saveRecomp = safe(async (change) => {
+          recompError.textContent = "";
+          const result = await call("configureRecomp", change).catch(() => ({ error: "Couldn't save the RecompLauncher folder. Check that the app is running." }));
+          if (result.error) { recompError.textContent = result.error; return; }
+          ps3Changed("recomp").catch((e) => log("error", `recomp: ${e?.message ?? e}`));
+          draw();
+        });
         const popupsState = el(doc, "span", {}, recompPopups ? "On" : "Off");
         const popups = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": "Show unlocks as Steam pop-ups", onchange: () => {
           recompPopups = popups.checked;
@@ -3516,13 +3530,19 @@
           el(doc, "div", { class: "sra-muted" }, "Read locally from RecompLauncher. No RetroAchievements account required."),
           el(doc, "div", { class: "sra-line" },
             el(doc, "div", { class: "sra-row-main" }, "RecompLauncher data folder",
-              ...(s.recomp.path ? [el(doc, "div", { class: "sra-muted sra-cut", title: s.recomp.path }, s.recomp.path)] : []))),
+              ...(s.recomp.path ? [el(doc, "div", { class: "sra-muted sra-cut", title: s.recomp.path }, s.recomp.path)] : [])),
+            el(doc, "button", { class: "sra-link", onclick: safe(async () => {
+              const picked = await call("chooseFolder", {}, 600000).catch(() => { recompError.textContent = "Couldn't open the folder picker."; });
+              if (picked?.path && node.isConnected) saveRecomp({ directory: picked.path });
+            }) }, "Choose folder…"),
+            s.recomp.custom && el(doc, "button", { class: "sra-link", onclick: () => saveRecomp({ directory: "" }) }, "Automatic")),
           el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Show unlocks as Steam pop-ups",
             el(doc, "div", { class: "sra-muted" }, "RecompLauncher shows its own as well.")), popupsState, popups),
           el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Use the recomps’ own names",
             el(doc, "div", { class: "sra-muted" }, "For example Super Odyssey PC Recomp instead of Super Mario Odyssey.")), namesState, names),
           el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, "Show PS3 games’ achievements as trophies",
-            el(doc, "div", { class: "sra-muted" }, "With bronze, silver, gold and platinum, like RPCS3 games. They’re called trophies too.")), trophiesState, trophies)]);
+            el(doc, "div", { class: "sra-muted" }, "With bronze, silver, gold and platinum, like RPCS3 games. They’re called trophies too.")), trophiesState, trophies),
+          recompError]);
       }
       const switchError = el(doc, "div", { class: "sra-error", role: "alert" });
       const appSwitch = (title, method, on, detail) => {
@@ -4435,9 +4455,10 @@
       if (disposed || (r.provider === "rpcs3" && setup !== ps3Setup)) continue;
       const ps3 = r.provider === "rpcs3";
       if (ps3) ps3Games.add(r.appid);
-      if (r.total) setProgress(r.appid, { ...r, ps3: (ps3 && !steamStyle) || (r.provider === "recomp" && recompTrophies && !!r.trophies), local: true }); else forgetProgress(r.appid);
+      const isTrophy = (ps3 && !steamStyle) || (r.provider === "recomp" && recompTrophies && !!r.trophies);
+      if (r.total) setProgress(r.appid, { ...r, ps3: isTrophy, local: true }); else forgetProgress(r.appid);
       if (r.lastPlayed) {
-        playtimes.set(r.appid, { appid: r.appid, minutes: r.minutes ?? 0, lastPlayed: r.lastPlayed, twoWeeks: 0, total: r.total, unlocked: r.unlocked, local: true });
+        playtimes.set(r.appid, { appid: r.appid, minutes: r.minutes ?? 0, lastPlayed: r.lastPlayed, twoWeeks: 0, total: r.total, unlocked: r.unlocked, ps3: isTrophy, local: true });
         applyOverview(appStore.GetAppOverviewByAppID(r.appid));
         applyDetails(r.appid);
         savePlaytimes();
@@ -4487,8 +4508,9 @@
   let allGames = null;  // the hook: what to put back on dispose, and `extra`, an observable list so Steam redraws All Games when it changes
   const syncAllGames = () => {
     if (!allGames && !hookAllGames()) return;
-    const want = showInAllGames ? [...progress].filter(([, r]) => r.total > 0).map(([id]) => id) : [];
-    if (want.join() !== allGames.extra.get().join()) allGames.extra.set(want);
+    const want = showInAllGames ? new Set([...progress].filter(([, r]) => r.total > 0).map(([id]) => id)) : new Set();
+    const cur = allGames.extra.get();
+    if (want.size !== cur.size || [...want].some((id) => !cur.has(id))) allGames.extra.set(want);
   };
   const hookAllGames = () => {
     const admin = Object.getOwnPropertySymbols(collectionStore).find((s) => s.description === "mobx administration");
@@ -4497,11 +4519,11 @@
     while (proto && !Object.prototype.hasOwnProperty.call(proto, "BIsShortcut")) proto = Object.getPrototypeOf(proto);
     if (!computed?.derivation || !observable || !proto) return false;
     const derivation = computed.derivation.sraOriginal ?? computed.derivation, isShortcut = proto.BIsShortcut.sraOriginal ?? proto.BIsShortcut;
-    const extra = observable.box([], { deep: false });
+    const extra = observable.box(new Set(), { deep: false });
     // Steam builds All Games by dropping whatever BIsShortcut() says; only during that build, the listed games aren't shortcuts.
     // Nothing may be written to Steam's stores in here: this runs inside a MobX computed.
     let letThrough = null;
-    proto.BIsShortcut = function () { return letThrough?.includes(this.appid) ? false : isShortcut.call(this); };
+    proto.BIsShortcut = function () { return letThrough?.has(this.appid) ? false : isShortcut.call(this); };
     proto.BIsShortcut.sraOriginal = isShortcut;
     computed.derivation = function () {
       letThrough = extra.get();
@@ -4673,7 +4695,7 @@
     if (library.games.size) redrawLibraryGames(ids.result);
   }).catch((e) => log("error", `library edits: ${e?.message ?? e}`));
   const artQueue = [];
-  let artWorkers = 0, artPausedUntil = 0;
+  let artWorkers = 0, artPausedUntil = 0, artRetryTimer = null, libraryArtMtime = 1;
   const loadLibraryArt = (appid, row) => {
     if (Date.now() < artPausedUntil) return;
     library.art.set(row.gameId, null);
@@ -4690,13 +4712,19 @@
               : await call("artworkURLs", { gameId: r.gameId, title: r.title }, 60000);
             if (match() === picked) library.art.set(r.gameId, urls);
           } catch (e) {
-            // A rate limit or no network: every game would hit it, so all of them wait and ask again when next drawn.
+            // A rate limit or no network: every game would hit it, so all of them wait and ask again after the cooldown.
             artPausedUntil = Date.now() + 60000;
-            for (const [waiting, q] of [next, ...artQueue.splice(0)]) {
+            const deferred = [next, ...artQueue.splice(0)];
+            for (const [waiting, q] of deferred) {
               library.art.delete(q.gameId);
               if (q !== r) library.onart?.(q.gameId);
               if (waiting !== id && library.games.has(waiting)) appStore.m_mapApps.set(waiting, libraryOverview(waiting, library.games.get(waiting)));  // back to the box art
             }
+            clearTimeout(artRetryTimer);
+            artRetryTimer = setTimeout(safe(() => {
+              if (!library.on || !artwork.on) return;
+              for (const [waiting, q] of deferred) if (library.games.has(waiting) && !library.art.has(q.gameId)) loadLibraryArt(waiting, q);
+            }), 60500);
             log("error", `library artwork: ${e?.message ?? e}`);
           }
           if (library.games.has(id)) appStore.m_mapApps.set(id, libraryOverview(id, library.games.get(id)));  // a new entry: Steam draws it again
@@ -4711,7 +4739,7 @@
       gameid: String((BigInt(appid) << 32n) | 0x2000000n), minutes_playtime_forever: row.minutes, minutes_playtime_last_two_weeks: 0,
       rt_last_time_played: row.lastPlayed, rt_recent_activity_time: row.lastPlayed, rt_original_release_date: 0, rt_steam_release_date: 0,
       xbox_controller_support: -1, most_available_clientid: "0", selected_clientid: "0",
-      rt_custom_image_mtime: 1,  // "has custom images": without it Steam's page never places the logo
+      rt_custom_image_mtime: ++libraryArtMtime,  // increments on redraw so Steam busts cached custom artwork after edits
       per_client_data: [{ toObject: () => ({ clientid: "0", client_name: "", display_status: READY_TO_INSTALL, status_percentage: 0, installed: false, is_available_on_current_platform: true }) }],
       store_tag: [], store_category: [], content_descriptors: [], remote_per_client_data: [] };
     const overview = new overviewProto.constructor();
@@ -4806,10 +4834,14 @@
     applyLibrary();
     syncLibrary();
   };
-  // A shortcut added or removed anywhere in Steam changes which games are missing.
+  // A shortcut added or removed anywhere in Steam changes which games are missing and which need playtime/progress.
+  let shortcutSyncTimer = null;
   const watchShortcuts = () => {
     const others = appStore.m_mapApps.size - library.games.size;
-    if (library.shortcuts !== null && library.shortcuts !== others) { clearTimeout(library.timer); library.timer = setTimeout(() => syncLibrary(), 5000); }
+    if (library.shortcuts !== null && library.shortcuts !== others) {
+      clearTimeout(shortcutSyncTimer);
+      shortcutSyncTimer = setTimeout(() => { syncPlaytimes(); if (library.on) syncLibrary(); }, 5000);
+    }
     library.shortcuts = others;
   };
   // Without the app these games' pages and Install buttons do nothing: they leave when it stops answering, and return with it.
@@ -4989,8 +5021,8 @@
       clearTimeout(slow);
     }
     if (page.loading !== request || disposed) return;
-    // The app's saved copy, with a fresh one on its way (`update`): what the page kept from the last visit is at least as new.
-    if (method === "getPanel" && payload.updatedText && page.payload?.game && page.payload.game.id === payload.game?.id) return;
+    // The app's saved copy, with a fresh one on its way (`update`): skip only if the page already shows the same copy.
+    if (method === "getPanel" && payload.updatedText && page.payload?.game && page.payload.game.id === payload.game?.id && same(page.payload, payload)) return;
     // Drop replies for an account that signed out. One for a page we've left is kept for the next visit.
     if (current === page) { if (!same(page.payload, payload)) render(payload); }
     else if (pages.get(appid) === page && payload.state !== "error") {
@@ -5060,7 +5092,7 @@
   const parts = [hookOverviews, syncCommunity, () => {
     // The library waits for the playtimes: both identify every ROM, and the second time comes from the app's cache.
     if (!playtimesSynced && appStore.m_bIsInitialized) { playtimesSynced = true; playtimes.forEach(applyPlaytime); applyLibrary(); Promise.resolve(syncPlaytimes()).then(() => syncLibrary()); fitSavedLogos(); }
-    if (library.on && playtimesSynced) watchShortcuts();
+    if (playtimesSynced) watchShortcuts();
   }, () => {
     if (current) applyDetails(current.appid);  // Steam replaces a page's details when it hears about the app again
     steamAchievements.forEach((_, id) => applyDetails(id));
@@ -5133,10 +5165,10 @@
   let lifetime = null;
   try {
     lifetime = SteamClient.GameSessions.RegisterForAppLifetimeNotifications(safe((e) => {
-      if (e && e.bRunning === false && steamUI.isShortcut(e.unAppID)) {
+      if (e && e.bRunning === false && tracksAchievements(e.unAppID)) {
         const appid = e.unAppID;
         setTimeout(safe(async () => {
-          syncPlaytimes(await steamUI.shortcut(appid));
+          if (steamUI.isShortcut(appid)) syncPlaytimes(await steamUI.shortcut(appid));
           lbFresh.add(appid);  // new scores too
           stripData.delete(appid);
           if (current?.appid === appid) { current.lb = null; load(appid, "refreshPanel"); }
@@ -5227,11 +5259,19 @@
             Object.assign(s, { local: shortcut, ps3: isPS3(panel), start: true, matched: true });
           } else {
             if (panel?.state === "error") throw new Error(panel.message);  // RA is unreachable: ask again, or the whole session has no toasts
-            s.matched = panel?.state === "matched";
-            if (!s.matched) continue;
-            s.gameIds = lbGameIds(panel);
-            s.icon = panel.game.iconURL;
-            s.rarity = new Map(setsOf(panel).flatMap((sp) => sp.achievements ?? []).map((r) => [String(r.id), r.rarity]));
+            if (panel?.state === "matched") {
+              s.matched = true;
+              s.gameIds = lbGameIds(panel);
+              s.icon = panel.game.iconURL;
+              s.rarity = new Map(setsOf(panel).flatMap((sp) => sp.achievements ?? []).map((r) => [String(r.id), r.rarity]));
+            } else if (panel?.state === "hidden") {
+              s.matched = false;
+              continue;
+            } else {
+              // notMatched / signedOut: re-check periodically in case the user picks a game or signs in mid-session.
+              s.next = Date.now() + 30000;
+              continue;
+            }
           }
         }
         if (s.local) {
@@ -5281,11 +5321,15 @@
       msg.error !== undefined ? p.reject(new Error(msg.error)) : p.resolve(msg.result);
     }),
     // A background refresh can arrive after "Wrong game?" picked a different game: only accept the game on screen.
+    // Recomp pack games can resolve from `recomp:<pack>` to `recomp:<pack>--<subgame>` while open.
     update: safe(async (msg) => {
       if (isLocal(msg.payload)) await dressIcons(msg.payload);
       if (disposed || !appStore.m_mapApps.has(msg.appid)) return;  // removed or installed in the meantime
       const page = pages.get(msg.appid);
-      if (page?.payload?.game && (msg.payload.game?.id !== page.payload.game.id || msg.payload.game?.localID !== page.payload.game.localID)) return;
+      const curID = page?.payload?.game?.localID, nextID = msg.payload.game?.localID;
+      const sameRecompPack = isRecomp(msg.payload) && isRecomp(page?.payload) && curID && nextID
+        && curID.split("--")[0] === nextID.split("--")[0];
+      if (page?.payload?.game && !sameRecompPack && (msg.payload.game?.id !== page.payload.game.id || nextID !== curID)) return;
       if (msg.appid !== current?.appid) return feedSteam(msg.appid, msg.payload);  // a game playing with its page closed
       if (!same(current.payload, msg.payload)) render(msg.payload);
     }),
@@ -5309,11 +5353,13 @@
       if (iconURL) urlStore.BuildCachedAchievementIconURL = iconURL;
       if (toolbarButton?.def) toolbarButton.def.buttonVisible = toolbarButton.visible;
       optionsDoc?.removeEventListener("vgp_onbuttondown", onLibraryPad, true);
-      if (allGames) { allGames.extra.set([]); allGames.computed.derivation = allGames.derivation; allGames.proto.BIsShortcut = allGames.isShortcut; }
+      if (allGames) { allGames.extra.set(new Set()); allGames.computed.derivation = allGames.derivation; allGames.proto.BIsShortcut = allGames.isShortcut; }
       overlayDocs().forEach((d) => d.querySelectorAll("style[data-sra]").forEach((n) => n.remove()));
       try { lifetime?.unregister?.(); } catch (_) {}
       clearInterval(libraryInterval);
       clearTimeout(library.timer);
+      clearTimeout(shortcutSyncTimer);
+      clearTimeout(artRetryTimer);
       library.on = false;
       applyLibrary();
       libraryHooks.splice(0).forEach((undo) => undo());
@@ -5349,6 +5395,7 @@
         const local = await call("localProgress", { shortcuts: await listShortcuts() }, 180000);
         // One without achievements (RPCS3 itself, say) is no reason to skip it.
         await communityReady;
+        syncCommunity();
         if (!activeCommunity.size && !local.some((r) => r.total)) pendingOpen = openSettings;
       };
       start().catch((e) => { log("error", `welcome: ${e?.message ?? e}`); pendingOpen = openSettings; });

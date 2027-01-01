@@ -34,7 +34,7 @@ struct RPCS3Trophies: LocalSource {
     /// When each set's state was last saved, asked of the folder on Windows so RPCS3's save never fails.
     func saved() -> [String: Date?] {
         Dictionary(uniqueKeysWithValues: game.sets.keys.map { id in
-            let path = folder(id).appendingPathComponent("TROPUSR.DAT").path
+            let path = PS3File.child(folder(id), named: "TROPUSR.DAT").path
             return (path, LocalFile.modified(path))
         })
     }
@@ -47,7 +47,7 @@ struct RPCS3Trophies: LocalSource {
         for id in game.sets.keys {
             let dir = folder(id)
             guard FileManager.default.fileExists(atPath: dir.path) else { continue }
-            guard let bytes = PS3File.read(dir.appendingPathComponent("TROPUSR.DAT")),
+            guard let bytes = PS3File.read(PS3File.child(dir, named: "TROPUSR.DAT")),
                   let table = PS3File.states(bytes) else { unreadable.insert(id); continue }
             for (number, state) in table { states[key(id, number)] = state }
         }
@@ -77,8 +77,12 @@ struct RPCS3Trophies: LocalSource {
             lazy var archive = PS3File.read(path, limit: 64 << 20).flatMap(PS3File.Archive.init)
             let localized = "TROP_\(library.language).SFM"
             let sources = [localized, "TROPCONF.SFM", "TROP.SFM"]
-            let installed = sources.lazy.compactMap { PS3File.read(dir.appendingPathComponent($0)).flatMap(TrophyMetadata.parse) }.first
-            let metadata = installed ?? [localized, "TROP.SFM", "TROPCONF.SFM"].lazy.compactMap { archive?[$0].flatMap(TrophyMetadata.parse) }.first
+            let hasNames: (TrophyMetadata) -> Bool = { $0.entries.contains { !$0.name.isEmpty } }
+            let installedNamed = sources.lazy.compactMap { PS3File.read(PS3File.child(dir, named: $0)).flatMap(TrophyMetadata.parse) }.first(where: hasNames)
+            let archiveNamed = [localized, "TROP.SFM", "TROPCONF.SFM"].lazy.compactMap { archive?[$0].flatMap(TrophyMetadata.parse) }.first(where: hasNames)
+            let fallbackInstalled = sources.lazy.compactMap { PS3File.read(PS3File.child(dir, named: $0)).flatMap(TrophyMetadata.parse) }.first
+            let fallbackArchive = [localized, "TROP.SFM", "TROPCONF.SFM"].lazy.compactMap { archive?[$0].flatMap(TrophyMetadata.parse) }.first
+            let metadata = installedNamed ?? archiveNamed ?? fallbackInstalled ?? fallbackArchive
             guard let metadata, metadata.communicationID.map({ $0 == id || $0 == String(id.prefix(9)) }) ?? true else {
                 p.message = "Trophy information unavailable. Start this game in RPCS3 to install its trophies."
                 skipped += 1
@@ -89,7 +93,7 @@ struct RPCS3Trophies: LocalSource {
             var percents = RPCS3Rarity.shared.percents(metadata.entries)
             for inGame in artwork ? [false, true] : [false] {
                 for name in ["TROP_01.SFM", "TROP_18.SFM", "TROP.SFM", "TROPCONF.SFM"] where percents.isEmpty {
-                    guard let list = (inGame ? archive?[name] : PS3File.read(dir.appendingPathComponent(name))).flatMap(TrophyMetadata.parse) else { continue }
+                    guard let list = (inGame ? archive?[name] : PS3File.read(PS3File.child(dir, named: name))).flatMap(TrophyMetadata.parse) else { continue }
                     percents = RPCS3Rarity.shared.percents(list.entries)
                 }
             }
@@ -100,7 +104,7 @@ struct RPCS3Trophies: LocalSource {
                 let unlocked = state?.earned == true, date = state?.date
                 let hidden = entry.hidden && !unlocked
                 let file = String(format: "TROP%03d.PNG", entry.id)
-                pictures[identifier] = { PS3File.png(PS3File.read(dir.appendingPathComponent(file))) ?? PS3File.png(archive?[file]) }
+                pictures[identifier] = { PS3File.png(PS3File.read(PS3File.child(dir, named: file))) ?? PS3File.png(archive?[file]) }
                 let group = entry.group.flatMap { gid in
                     gid.isEmpty ? nil : metadata.groups[gid] ?? "Group " + gid
                 }

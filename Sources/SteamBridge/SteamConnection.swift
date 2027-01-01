@@ -12,6 +12,12 @@ import WinSDK
 public struct CDPTarget: Decodable, Equatable, Sendable {
     public let id, title, type: String
     public let webSocketDebuggerUrl: String?
+    public let url: String?
+
+    public init(id: String, title: String, type: String, webSocketDebuggerUrl: String?, url: String? = nil) {
+        self.id = id; self.title = title; self.type = type
+        self.webSocketDebuggerUrl = webSocketDebuggerUrl; self.url = url
+    }
 
     /// A different process can answer Steam's port. Never follow its debugger address off this machine.
     var localSocket: URL? {
@@ -20,6 +26,14 @@ public struct CDPTarget: Decodable, Equatable, Sendable {
               url.port == SteamConnection.listURL.port, url.user == nil, url.password == nil,
               url.path.hasPrefix("/devtools/page/") else { return nil }
         return url
+    }
+
+    /// Whether this target belongs to Steam's own CEF instance (including its login / Steam Guard window before SharedJSContext exists).
+    var isSteamTarget: Bool {
+        if title == "SharedJSContext" || title == "Steam" || title.lowercased().contains("sign in to steam") { return true }
+        guard let url else { return false }
+        return url.hasPrefix("https://steamloopback.host") || url.hasPrefix("https://login.steampowered.com")
+            || url.hasPrefix("https://store.steampowered.com") || url.hasPrefix("https://steamcommunity.com")
     }
 }
 
@@ -31,7 +45,7 @@ public enum SteamState: Equatable, Sendable {
     case portTaken
 }
 
-public enum SteamError: Error { case notConnected, timedOut, evaluation(String) }
+public enum SteamError: Error { case notConnected, timedOut, portTaken, evaluation(String) }
 
 /// CDP results are plain JSON objects; they never leave the main actor.
 struct JSONBox: @unchecked Sendable { let value: [String: Any] }
@@ -122,13 +136,25 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first?.activate()
     }
     #elseif os(Windows)
-    /// Not run yet (written on a Mac). A second steam.exe hands `-shutdown` to the running one; the steam: link then starts it again.
+    /// Not run yet (written on a Mac). A second steam.exe hands `-shutdown` to the running one; restarts steam.exe directly (with steam:// fallback).
     public func restartSteam() async {
         let exeURL = DebugMarker.defaultDirectories[0].appendingPathComponent("steam.exe")
         let steam = exeURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? exeURL.path
         await Task.detached { _ = runProcess(steam, ["-shutdown"]) }.value
         for _ in 0..<60 where Self.steamProcess().running { try? await Task.sleep(for: .milliseconds(500)) }
         guard !Self.steamProcess().running else { return }
+        if FileManager.default.fileExists(atPath: steam) {
+            await Task.detached {
+                var si = STARTUPINFOW(), pi = PROCESS_INFORMATION()
+                si.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+                var commandLine = Array("\"\(steam)\"".utf16) + [0]
+                let started = commandLine.withUnsafeMutableBufferPointer {
+                    CreateProcessW(nil, $0.baseAddress, nil, nil, false, 0, nil, nil, &si, &pi)
+                }
+                if started { CloseHandle(pi.hProcess); CloseHandle(pi.hThread) }
+            }.value
+            return
+        }
         await openSteam("main")
     }
 
@@ -178,10 +204,9 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
             let fetched = await Self.fetchTargets()
             guard !Task.isCancelled else { return }
             let targets = try? fetched.get()
-            // Not Steam's list of pages, or for a minute one without Steam's own: another program has the port.
-            let taken = if case .failure(let error) = fetched { error is DecodingError } else {
-                targets.map { !$0.isEmpty && Self.sharedJSContext(in: $0) == nil } == true && (launched ?? steamSeen).map { Date().timeIntervalSince($0) > 60 } == true
-            }
+            // Not Steam's list of pages, or for a minute one with no Steam target at all: another program has the port.
+            // Sitting on Steam's login / 2FA window still exposes Steam targets (steamloopback.host / Sign in to Steam), so don't flag that as portTaken.
+            let taken = Self.isPortTaken(fetched: fetched, launched: launched ?? steamSeen, now: Date())
             if running, case .failure(let error) = fetched, "\(error)" != lastPortError {
                 lastPortError = "\(error)"
                 onError?("Steam's port check failed: \(error)")
@@ -196,6 +221,20 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         }
     }
 
+    /// Whether port 8080 is answered by something other than Steam.
+    public nonisolated static func isPortTaken(fetched: Result<[CDPTarget], Error>, launched: Date?, now: Date) -> Bool {
+        switch fetched {
+        case .failure(let error):
+            if error is DecodingError { return true }
+            if case SteamError.portTaken = error { return true }
+            return false
+        case .success(let targets):
+            guard !targets.isEmpty else { return false }
+            if sharedJSContext(in: targets) != nil || targets.contains(where: \.isSteamTarget) { return false }
+            return launched.map { now.timeIntervalSince($0) > 60 } ?? false
+        }
+    }
+
     /// Whether Steam is running, and when it started if the OS says.
     nonisolated static func steamProcess() -> (running: Bool, launched: Date?) {
         #if os(macOS)
@@ -206,8 +245,10 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         #else
         let pids = (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []
         let running = pids.contains { pid in
-            pid.allSatisfy(\.isNumber) && (try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8))?
-                .trimmingCharacters(in: .whitespacesAndNewlines) == "steam"
+            guard pid.allSatisfy(\.isNumber),
+                  let comm = try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8)
+                    .trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+            return comm == "steam" || comm == "steamwebhelper"
         }
         return (running, nil)
         #endif
@@ -255,7 +296,10 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         var req = URLRequest(url: listURL, timeoutInterval: 2)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            let (data, _) = try await probeSession.data(for: req)
+            let (data, response) = try await probeSession.data(for: req)
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                return .failure(SteamError.portTaken)
+            }
             return .success(try JSONDecoder().decode([CDPTarget].self, from: data))
         } catch {
             return .failure(error)

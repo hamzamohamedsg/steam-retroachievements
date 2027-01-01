@@ -254,6 +254,8 @@ public final class BridgeHandler: BridgeHandling {
                                              updateVersion: await actions.updateVersion()))
         case "configurePS3":
             return try encode(await configurePS3(d.decode(PS3Selection.self, from: params)))
+        case "configureRecomp":
+            return try encode(await configureRecomp(d.decode(RecompSelection.self, from: params)))
         case "localProgress":
             return try encode(await localProgress(d.decode(PlaytimeParams.self, from: params).shortcuts))
         case "recompNames":
@@ -273,7 +275,12 @@ public final class BridgeHandler: BridgeHandling {
             let known = p.start ? nil : await recompMonitor.provider(p.shortcut.appid)
             guard p.start || known != nil, var provider = recompProvider(p.shortcut, known: known) else { return try encode(LocalMonitor<RecompAchievements>.Update(restart: true)) }
             await provider.settled()
-            if p.start { provider = await withPictures(provider, provider.snapshot(), p.shortcut) }
+            let snap = provider.snapshot()
+            // Also resolve pictures once a pack subgame becomes active mid-session (when p.start saw noSet).
+            if p.start || (provider.pictures.isEmpty && !(snap?.list?.achievements.isEmpty ?? true)) {
+                provider = await withPictures(provider, snap, p.shortcut)
+                if !p.start, !provider.pictures.isEmpty { await recompMonitor.replace(provider, p.shortcut.appid) }
+            }
             return try encode(await recompMonitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: since))
         case "ps3Icon":
             return try encode(ps3Icon(d.decode(PathParams.self, from: params).path))
@@ -339,7 +346,10 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(SignInResult(error: addRomFolder(try d.decode(PathParams.self, from: params).path)))
         case "removeRomFolder":
             let path = Self.folderPath(try d.decode(PathParams.self, from: params).path)
-            try settingsLock.withLock { try saveFolders(savedFolders().filter { $0 != path }) }
+            let key = MatchStore.key(Self.resolvePath(path))
+            try settingsLock.withLock {
+                try saveFolders(savedFolders().filter { $0 != path && MatchStore.key(Self.resolvePath($0)) != key })
+            }
             return Data("null".utf8)
         case "playtimes":
             let p = try d.decode(PlaytimeParams.self, from: params)
@@ -687,6 +697,7 @@ public final class BridgeHandler: BridgeHandling {
         let lastPlayed = Dictionary(uniqueKeysWithValues: games.map { ($0.gameId, $0.lastPlayed ?? .distantPast) })
         var out: [Playtime] = [], historyRows: [(row: Int, gameId: Int)] = []
         var totals: [Int: (seconds: Int, lastPlayed: Date)] = [:]
+        var rateLimited = false
         for shortcut in shortcuts {
             // Signed out or switched account meanwhile: a long sync must not save the old account's progress for the new one.
             guard await services()?.ra === s.ra else { throw BridgeError.signedOut }
@@ -697,7 +708,20 @@ public final class BridgeHandler: BridgeHandling {
             let played = lastPlayed[gameId], cached = s.ra.cachedProgress(gameId: gameId)
             // Not played lately: nothing has been unlocked since it was saved.
             var fetched = cached.flatMap { c in played.map { c.savedAt > $0 && c.value.userTotalPlaytime != nil } ?? true ? c.value : nil }
-            if fetched == nil { fetched = (try? await s.ra.gameProgress(gameId: gameId)) ?? cached?.value }
+            if fetched == nil {
+                if rateLimited {
+                    fetched = cached?.value
+                } else {
+                    do {
+                        fetched = try await s.ra.gameProgress(gameId: gameId)
+                    } catch RAError.http(429) {
+                        rateLimited = true
+                        fetched = cached?.value
+                    } catch {
+                        fetched = cached?.value
+                    }
+                }
+            }
             guard let progress = fetched else { out.append(failed); continue }
             let unlocked = progress.achievements.count { $0.dateEarned != nil || $0.dateEarnedHardcore != nil }
             var row = Playtime(appid: shortcut.appid, unlocked: unlocked, total: progress.achievements.count)
@@ -743,7 +767,7 @@ public final class BridgeHandler: BridgeHandling {
             return await payload(for: .matched(gameId: gameId, consoleId: consoleId, verification: .verified), shortcut, s, fresh: fresh)
         }
         do {
-            return await payload(for: try await s.matcher.resolve(shortcut), shortcut, s, fresh: fresh)
+            return await payload(for: try await s.matcher.resolve(shortcut, refreshLists: fresh), shortcut, s, fresh: fresh)
         } catch {
             actions.log("error", "resolve: \(error)")
             return PanelBuilder.failed(cached: nil, savedAt: nil)
@@ -778,9 +802,14 @@ public final class BridgeHandler: BridgeHandling {
         if let cachedPayload, !fresh {
             let push = push, actions = actions, appid = shortcut.appid, services = services  // the account can change before the push
             Task {
-                guard let payload = try? await fetch(), await services()?.ra === s.ra, let json = try? Self.encoder.encode(payload) else { return }
-                actions.log("info", "pushing fresh progress for \(gameId)")
-                await push("window.__sra.update({\"appid\":\(appid),\"payload\":\(String(decoding: json, as: UTF8.self))})")
+                do {
+                    let payload = try await fetch()
+                    guard await services()?.ra === s.ra, let json = try? Self.encoder.encode(payload) else { return }
+                    actions.log("info", "pushing fresh progress for \(gameId)")
+                    await push("window.__sra.update({\"appid\":\(appid),\"payload\":\(String(decoding: json, as: UTF8.self))})")
+                } catch {
+                    actions.log("error", "background refresh \(gameId): \(error)")
+                }
             }
             return cachedPayload
         }

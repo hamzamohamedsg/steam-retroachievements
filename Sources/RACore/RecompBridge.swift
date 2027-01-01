@@ -1,29 +1,77 @@
 import Foundation
 
 extension BridgeHandler {
-    struct RecompOptions: Encodable { var path: String }
+    struct RecompOptions: Encodable { var path: String?; var custom: Bool? }
+    struct RecompSelection: Decodable { var directory: String? }
     struct LocalPoll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
     struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: String; var minutes, lastPlayed: Int?; var trophies: Bool? = nil }
     struct RecompNameRow: Encodable, Equatable { var appid: UInt32; var gameName, recompName, cleanName: String }
 
+    private struct RecompSettings: Codable { var directory: String? }
+    private var recompFile: URL? { folderFile?.deletingLastPathComponent().appendingPathComponent("recomp.json") }
+
+    private func loadRecompSettings() -> RecompSettings {
+        guard let data = recompFile.flatMap({ try? Data(contentsOf: $0) }),
+              let config = try? JSONDecoder().decode(RecompSettings.self, from: data) else { return RecompSettings() }
+        return config
+    }
+
+    func configureRecomp(_ selection: RecompSelection) async throws -> SignInResult {
+        guard let file = recompFile else { return .init(error: "No settings directory.") }
+        var config = loadRecompSettings()
+        if let path = selection.directory {
+            if !path.isEmpty {
+                var dir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: path, isDirectory: &dir), dir.boolValue else {
+                    return .init(error: "Choose RecompLauncher’s data folder.")
+                }
+            }
+            config.directory = path.isEmpty ? nil : path
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(config).write(to: file, options: .atomic)
+        await recompMonitor.reset()
+        return .init()
+    }
+
+    private func customRecompDirectory() -> URL? {
+        loadRecompSettings().directory.map { URL(fileURLWithPath: $0) }
+    }
+
+    private func recompMatch(_ shortcut: ShortcutInfo) -> RecompLauncher.Match? {
+        let custom = customRecompDirectory()
+        if let match = RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment) {
+            if let custom, RecompLauncher.isFolder(custom) {
+                return RecompLauncher.Match(id: match.id, dataDirectory: custom, target: match.target)
+            }
+            return match
+        }
+        var dirs = [URL]()
+        if let custom { dirs.append(custom) }
+        if let def = RecompLauncher.defaultDataDirectory(home: home, env: environment) { dirs.append(def) }
+        return RecompLauncher.matchDirectExecutable(exe: shortcut.exe, in: dirs)
+    }
+
     func isRecomp(_ shortcut: ShortcutInfo) -> Bool {
-        RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment) != nil
+        recompMatch(shortcut) != nil
     }
 
     func recompProvider(_ shortcut: ShortcutInfo, known: RecompAchievements? = nil) -> RecompAchievements? {
         if let known { return known }
-        guard let match = RecompLauncher.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions, home: home, env: environment) else { return nil }
+        guard let match = recompMatch(shortcut) else { return nil }
         return RecompAchievements(dataDirectory: match.dataDirectory, gameID: match.id, title: shortcut.name)
     }
 
-    /// With the pictures found earlier. When there are none, they're looked for meanwhile, and the page gets them once they're here.
+    /// With the pictures found earlier. When there are none (or partial hits with local game files),
+    /// they're looked for meanwhile, and the page gets them once they're here.
     func withPictures(_ provider: RecompAchievements, _ snapshot: RecompAchievements.Snapshot?, _ shortcut: ShortcutInfo) async -> RecompAchievements {
         guard let cache, let snapshot, let list = snapshot.list, !list.achievements.isEmpty else { return provider }
         var request = RecompPictures.Request(gameID: snapshot.resolved, titles: [shortcut.name], console: list.console ?? "",
                                              entries: list.achievements.map { .init(id: $0.id, title: $0.title, description: $0.description, native: $0.native) }, folders: [])
         var provider = provider
         provider.pictures = RecompPictures.saved(request, cache: cache)
-        guard provider.pictures.isEmpty, await recompPictures.begin(request.gameID) else { return provider }
+        let incomplete = provider.pictures.count < request.entries.count
+        guard (provider.pictures.isEmpty || incomplete), await recompPictures.begin(request.gameID) else { return provider }
         let found = provider
         Task.detached(priority: .utility) { [self] in
             var provider = found
@@ -32,9 +80,11 @@ extension BridgeHandler {
                 request.folders.append(URL(fileURLWithPath: game.path))
             }
             request.folders += RecompLauncher.romFolders(in: provider.dataDirectory)
-            provider.pictures = await RecompPictures.find(request, cache: cache, transport: rpcs3, ra: services()?.ra, rpcs3Trophies: ps3Trophies)
+            let updated = await RecompPictures.find(request, cache: cache, transport: rpcs3, ra: services()?.ra, rpcs3Trophies: ps3Trophies)
+            let grew = updated.count > provider.pictures.count
+            provider.pictures = updated.isEmpty ? provider.pictures : updated
             await recompPictures.end(request.gameID)
-            guard !provider.pictures.isEmpty else { return }
+            guard !provider.pictures.isEmpty, grew else { return }
             actions.log("info", "\(provider.pictures.count) of \(request.entries.count) achievement pictures found for \(request.gameID)")
             // The shortcut can start another game by now.
             if await recompMonitor.provider(shortcut.appid)?.gameID == provider.gameID { await recompMonitor.replace(provider, shortcut.appid) }
@@ -45,18 +95,21 @@ extension BridgeHandler {
     }
 
     func recompOptions(shortcuts: [ShortcutLine]) -> RecompOptions? {
+        if let custom = customRecompDirectory() {
+            return RecompOptions(path: custom.path, custom: true)
+        }
         if let dir = RecompLauncher.defaultDataDirectory(home: home, env: environment), RecompLauncher.isFolder(dir) {
-            return RecompOptions(path: dir.path)
+            return RecompOptions(path: dir.path, custom: nil)
         }
         for line in shortcuts {
             if let match = RecompLauncher.parse(exe: line.exe, launchOptions: line.launchOptions, home: home, env: environment),
                RecompLauncher.isFolder(match.dataDirectory) {
-                return RecompOptions(path: match.dataDirectory.path)
+                return RecompOptions(path: match.dataDirectory.path, custom: nil)
             }
         }
         // A Flatpak or a portable copy, before any of its games are in Steam.
         return RecompLauncher.detect(home: home, env: environment).first { RecompLauncher.isFolder($0.dataDirectory) }
-            .map { RecompOptions(path: $0.dataDirectory.path) }
+            .map { RecompOptions(path: $0.dataDirectory.path, custom: nil) }
     }
 
     func recompRows(shortcuts: [ShortcutLine],
@@ -90,6 +143,9 @@ extension BridgeHandler {
                                            systemDirectories: systemDirectories, optDirectory: optDirectory,
                                            flatpakRoots: flatpakRoots, isExecutable: isExecutable) {
             record(found.dataDirectory, found.target)
+        }
+        if let custom = customRecompDirectory() {
+            record(custom, nil)
         }
         if let fallback = RecompLauncher.defaultDataDirectory(home: home, env: environment) {
             record(fallback, nil)
@@ -236,9 +292,16 @@ final class RecompLinks: @unchecked Sendable {
     func contains(_ url: String) -> Bool { lock.withLock { urls.contains(url) } }
 }
 
-/// The games whose pictures are being looked for: opening a page twice asks once.
+/// The games whose pictures are being looked for or already searched in this session.
 actor RecompPictureSearches {
     private var running = Set<String>()
-    func begin(_ gameID: String) -> Bool { running.insert(gameID).inserted }
-    func end(_ gameID: String) { running.remove(gameID) }
+    private var finished = Set<String>()
+    func begin(_ gameID: String) -> Bool {
+        guard !finished.contains(gameID) else { return false }
+        return running.insert(gameID).inserted
+    }
+    func end(_ gameID: String) {
+        running.remove(gameID)
+        finished.insert(gameID)
+    }
 }

@@ -28,24 +28,57 @@ public struct RomHasher: Fingerprinting {
         guard let id = UInt32(exactly: consoleId), id > 0 else { return .unsupportedFormat }
         let romPath = Self.followPlaylist(romPath)
         if let problem = Self.precheck(romPath) { return problem }
-        return withIterator(romPath: romPath, consoleId: consoleId, failed: .unsupportedFormat) { it in
+        return withIterator(romPath: romPath, consoleId: consoleId, failed: .unsupportedFormat) { it, _ in
             var hash = [CChar](repeating: 0, count: 33)
             return rc_hash_generate(&hash, id, &it) != 0 ? .hash(Self.string(hash)) : .unsupportedFormat
         }
     }
 
+    /// Extensions rcheevos doesn't list in its extension table (so it would otherwise fall back to Game Boy),
+    /// mapped to their exact RA console ID.
+    private static let extraExtensionConsoles: [String: Int] = [
+        "gen": 1, "smd": 1, "32x": 10, "ngp": 14, "gcm": 16, "j64": 17, "a52": 50, "ws": 53, "dsi": 78,
+    ]
+
+    /// Extensions that rcheevos cannot hash directly (compressed disc images, archives, etc.) — prevent silent Game Boy fallback.
+    private static let unhashableExtensions: Set<String> = [
+        "cso", "zso", "wbfs", "gcz", "ciso", "wia", "cdi", "nkit", "rar", "gz", "img", "mdf", "mds", "ccd", "ecm", "nrg", "toc",
+    ]
+
     public func allFingerprints(romPath: String) -> [ConsoleHash] {
         let romPath = Self.followPlaylist(romPath)
         if Self.precheck(romPath) != nil { return [] }
-        return withIterator(romPath: romPath, consoleId: nil, failed: []) { it in
-            var results: [ConsoleHash] = []
+        let ext = URL(fileURLWithPath: romPath).pathExtension.lowercased()
+        if Self.unhashableExtensions.contains(ext) { return [] }
+        var openedArchive = false
+        var results: [ConsoleHash] = withIterator(romPath: romPath, consoleId: nil, failed: [ConsoleHash]()) { it, innerName in
+            if innerName != nil { openedArchive = true }
+            let effectiveExt = innerName.map { URL(fileURLWithPath: $0).pathExtension.lowercased() } ?? ext
+            if Self.unhashableExtensions.contains(effectiveExt) { return [ConsoleHash]() }
+            if let mapped = Self.extraExtensionConsoles[effectiveExt] {
+                withUnsafeMutableBytes(of: &it.consoles) { buf in
+                    for i in 0..<buf.count { buf[i] = 0 }
+                    buf[0] = UInt8(mapped)
+                }
+            }
+            var out: [ConsoleHash] = []
             var hash = [CChar](repeating: 0, count: 33)
             while rc_hash_iterate(&hash, &it) != 0 {
                 let console = withUnsafeBytes(of: it.consoles) { Int($0[Int(it.index) - 1]) }
-                results.append(ConsoleHash(consoleId: console, hash: Self.string(hash)))
+                // rcheevos falls back to RC_CONSOLE_GAMEBOY (4) for any unknown extension; drop that false match unless it's actually .gb.
+                if console == 4 && effectiveExt != "gb" { continue }
+                out.append(ConsoleHash(consoleId: console, hash: Self.string(hash)))
             }
-            return results
+            return out
         }
+        // Valid Arcade ROM sets (.zip/.7z of chip files like 201-p1.p1) have no cartridge extension inside; hash the archive itself as Arcade.
+        // Never fall back to filename hashing when opening the archive failed (corrupt or oversized archive).
+        if results.isEmpty && openedArchive && (ext == "zip" || ext == "7z") {
+            if case .hash(let h) = fingerprint(romPath: romPath, consoleId: Self.arcade) {
+                results.append(ConsoleHash(consoleId: Self.arcade, hash: h))
+            }
+        }
+        return results
     }
 
     static func string(_ chars: [CChar]) -> String {
@@ -82,7 +115,7 @@ public struct RomHasher: Fingerprinting {
 
     /// Runs `body` with an iterator over the file, the first file inside a zip or 7z (except arcade and MS-DOS, where
     /// rcheevos hashes the archive itself), or the disc inside a GameCube rvz. `failed` is the answer for unreadable contents.
-    private func withIterator<T>(romPath: String, consoleId: Int?, failed: T, _ body: (inout rc_hash_iterator_t) -> T) -> T {
+    private func withIterator<T>(romPath: String, consoleId: Int?, failed: T, _ body: (inout rc_hash_iterator_t, String?) -> T) -> T {
         var it = rc_hash_iterator_t()
         defer { rc_hash_destroy_iterator(&it) }
         let ext = URL(fileURLWithPath: romPath).pathExtension.lowercased()
@@ -92,7 +125,7 @@ public struct RomHasher: Fingerprinting {
             if let (name, bytes) = ext == "zip" ? Self.firstZipEntry(romPath) : Self.firstSevenZipEntry(romPath) {
                 return bytes.withUnsafeBytes { buf in
                     rc_hash_initialize_iterator(&it, name, buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
-                    return body(&it)
+                    return body(&it, name)
                 }
             }
             return failed  // hashing the archive's own bytes would give a wrong hash
@@ -102,12 +135,12 @@ public struct RomHasher: Fingerprinting {
             rc_hash_initialize_iterator(&it, romPath, nil, 0)
             rvz_filereader_install(&it)
             if consoleId == nil { withUnsafeMutableBytes(of: &it.consoles) { $0[0] = UInt8(Self.gameCube) } }
-            let result = body(&it)
+            let result = body(&it, nil)
             return rvz_read_failed() != 0 ? failed : result
         }
         rc_hash_initialize_iterator(&it, romPath, nil, 0)
         if ext == "chd" { chd_cdreader_install(&it) }
-        return body(&it)
+        return body(&it, nil)
     }
 
     // shortcut: hashes the first file in the zip; upgrade if multi-file zips show up

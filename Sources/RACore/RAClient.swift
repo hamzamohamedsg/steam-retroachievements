@@ -215,6 +215,8 @@ public final class CachedRA: RAProviding, @unchecked Sendable {
     private let loadingHistory = InFlight<[RARecentGame]>()
     private var recentHistory: (games: [RARecentGame], savedAt: Date)?
     static let gameListMaxAge: TimeInterval = 7 * 86_400
+    /// Manual refresh can re-fetch a game list older than an hour to pick up newly published sets or ROM hashes.
+    static let refreshListMaxAge: TimeInterval = 3600
     let client: RAProviding
     let cache: DiskCache
     let now: @Sendable () -> Date
@@ -227,13 +229,17 @@ public final class CachedRA: RAProviding, @unchecked Sendable {
     }
 
     public func gameList(consoleId: Int) async throws -> [RAGameListEntry] {
-        if let hit = savedList(consoleId), now().timeIntervalSince(hit.savedAt) < Self.gameListMaxAge {
+        try await gameList(consoleId: consoleId, maxAge: Self.gameListMaxAge)
+    }
+
+    func gameList(consoleId: Int, maxAge: TimeInterval) async throws -> [RAGameListEntry] {
+        if let hit = savedList(consoleId), now().timeIntervalSince(hit.savedAt) < maxAge {
             return hit.value
         }
         return try await loadingLists.load(consoleId) { [self] in
             // A previous download may have finished between the cache check and joining the request.
             let saved = savedList(consoleId)
-            if let saved, now().timeIntervalSince(saved.savedAt) < Self.gameListMaxAge { return saved.value }
+            if let saved, now().timeIntervalSince(saved.savedAt) < maxAge { return saved.value }
             do {
                 let list = try await client.gameList(consoleId: consoleId)
                 let savedAt = now()

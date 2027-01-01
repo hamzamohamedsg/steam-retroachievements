@@ -141,8 +141,8 @@ enum Library {
 
     private static func baseName(for entry: RAGameListEntry, in list: [RAGameListEntry]) -> String {
         guard Titles.subsetName(entry.title) != nil else { return entry.title }
-        let key = Titles.family(entry.title)
-        return list.first { Titles.subsetName($0.title) == nil && Titles.family($0.title) == key }?.title
+        let keys = Titles.families(entry.title)
+        return list.first { Titles.subsetName($0.title) == nil && !Titles.families($0.title).isDisjoint(with: keys) }?.title
             ?? entry.title.replacingOccurrences(of: #"\s*\[Subset - [^\]]+\]"#, with: "", options: .regularExpression)
     }
 }

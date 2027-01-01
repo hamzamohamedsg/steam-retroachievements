@@ -305,9 +305,16 @@ public struct Scanner: Sendable {
         return nil
     }
 
+    /// Extensions whose rcheevos representative console ID covers several unrelated systems; outside a named console folder, ask the user.
+    private static let ambiguousExtensions: Set<String> = ["bin", "rom", "tap"]
+
     private func console(for path: String, overrides: [String: Int]) -> Int? {
         if let c = overrides[(path as NSString).deletingLastPathComponent] { return c }
+        let ext = (path as NSString).pathExtension.lowercased()
+        if Self.ambiguousExtensions.contains(ext) { return nil }
         let fps = Set(hasher.allFingerprints(romPath: path).map(\.consoleId))
+        // rcheevos hashes both Sega CD and Saturn discs under representative ID 9; ask the user outside a console folder.
+        if fps == [9] && ["chd", "cue", "iso"].contains(ext) { return nil }
         return fps.count == 1 ? fps.first : nil
     }
 
