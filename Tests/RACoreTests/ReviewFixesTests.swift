@@ -364,11 +364,13 @@ struct ReviewFixesTests {
     @Test func bridgeHandlersIsolateLocatedEmulatorsPerInstance() async throws {
         let root = tempDir()
         defer { try? FileManager.default.removeItem(at: root) }
-        let exeA = root.appendingPathComponent("MyEmulatorA")
-        let exeB = root.appendingPathComponent("MyEmulatorB")
+        let exeA = root.appendingPathComponent("MyEmulatorA.exe")
+        let exeB = root.appendingPathComponent("MyEmulatorB.exe")
         for exe in [exeA, exeB] {
             try Data("#!/bin/sh\n".utf8).write(to: exe)
+            #if !os(Windows)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+            #endif
         }
 
         let handlerA = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in },
