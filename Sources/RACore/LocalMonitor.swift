@@ -219,7 +219,7 @@ actor LocalMonitor<Source: LocalSource> {
         if let previous = sessions[appid]?.previous { current.mergeUnreadable(from: previous) }
         guard sessions[appid]?.previous != current else { return Update() }
         let panel = provider.panel(current, artwork: true)
-        guard panel.state != "error" else { read[appid] = nil; return Update() }
+        guard panel.state != .error else { read[appid] = nil; return Update() }
         let now = Date()
         var session = sessions[appid] ?? LocalSession<Source>(since: since ?? now)
         let fresh = session.changes(current, now: now, offset: provider.clockOffset)

@@ -73,48 +73,52 @@ extension BridgeHandler {
     /// `known`: what this shortcut is already running, so a poll only looks up whose trophies to read.
     /// `detected`: the RPCS3 on this computer, for a shortcut that starts a launcher script (EmuDeck) rather than RPCS3 itself.
     func ps3Provider(_ shortcut: ShortcutInfo, known: RPCS3Trophies? = nil, detected: () -> String?) -> RPCS3Trophies? {
-        if let known, known.library.isUserCurrent { return known }
-        guard let launch = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions),
-              launch.emulator == .rpcs3, let target = launch.romPath else { return nil }
-        let config = RPCS3Settings.load(ps3File)
-        func automatic() -> URL? {
-            let own = EmulatorLaunch.extractLauncher(exe: shortcut.exe, launchOptions: shortcut.launchOptions)
-            let exe = own.flatMap { $0.isWrapperScript ? nil : $0.launcher.exe } ?? detected() ?? EmulatorLaunch.tokenize(shortcut.exe).first ?? shortcut.exe
-            return RPCS3Library.defaultDirectory(exe: exe)
+        EmulatorLaunch.withLocated(locatedEmulators) {
+            if let known, known.library.isUserCurrent { return known }
+            guard let launch = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions),
+                  launch.emulator == .rpcs3, let target = launch.romPath else { return nil }
+            let config = RPCS3Settings.load(ps3File)
+            func automatic() -> URL? {
+                let own = EmulatorLaunch.extractLauncher(exe: shortcut.exe, launchOptions: shortcut.launchOptions)
+                let exe = own.flatMap { $0.isWrapperScript ? nil : $0.launcher.exe } ?? detected() ?? EmulatorLaunch.tokenize(shortcut.exe).first ?? shortcut.exe
+                return RPCS3Library.defaultDirectory(exe: exe)
+            }
+            guard let root = known?.library.directory ?? config.directory.map({ URL(fileURLWithPath: $0) }) ?? automatic() else { return nil }
+            let library = RPCS3Library(directory: root, profile: config.profile ?? launch.userID)
+            guard let game = known?.game ?? library.resolve(target) else { return nil }
+            return RPCS3Trophies(library: library, game: game)
         }
-        guard let root = known?.library.directory ?? config.directory.map({ URL(fileURLWithPath: $0) }) ?? automatic() else { return nil }
-        let library = RPCS3Library(directory: root, profile: config.profile ?? launch.userID)
-        guard let game = known?.game ?? library.resolve(target) else { return nil }
-        return RPCS3Trophies(library: library, game: game)
     }
 
     func ps3Rows(_ installed: Installed, folders: [FolderRow], shortcuts: [ShortcutLine]) -> [ScanRow] {
-        let settings = RPCS3Settings.load(ps3File)
-        let exe = installed.emulators[.rpcs3]?.exe
-        // Without RPCS3 the games in the user's folders are still listed, and say that it's missing.
-        let root = settings.directory.map { URL(fileURLWithPath: $0) } ?? exe.flatMap(RPCS3Library.defaultDirectory) ?? URL(fileURLWithPath: "/rpcs3-not-found")
-        let library = RPCS3Library(directory: root, profile: settings.profile)
-        var existing = [String: ShortcutLine]()
-        for line in shortcuts {
-            guard let launch = EmulatorLaunch.parse(exe: line.exe, launchOptions: line.launchOptions),
-                  launch.emulator == .rpcs3, let path = launch.romPath else { continue }
-            if let game = library.resolve(path) { existing[game.serial] = line }
-        }
-        let games = library.discover(folders: folders.filter { !$0.missing }.map { URL(fileURLWithPath: $0.path) })
-        let titles = games.isEmpty ? nil : ps3Titles.load(library.directory)
-        return games.map { game in
-            let line = existing[game.serial]
-            let provider = RPCS3Trophies(library: library, game: game)
-            let panel = provider.panel(provider.snapshot(), artwork: false)
-            let status = line != nil ? "alreadyInSteam" : exe == nil ? "noEmulator" : "ready"
-            let item = ScanItem(romPath: game.boot.path, title: game.title, consoleId: Consoles.ps3.id, emulator: .rpcs3, coreFile: nil, status: .ready)
-            let info = [game.serial, game.region, panel.summary?.text ?? (panel.state == "error" ? "Trophies unavailable" : "No trophies")].compactMap { $0 }.joined(separator: " · ")
-            return ScanRow(id: game.key, title: line?.name ?? game.title, folder: (PS3Disc(game.root)?.image ?? game.root).path, status: status,
-                           statusText: status == "noEmulator" ? "Install RPCS3, or locate it in Settings." : info, consoleId: Consoles.ps3.id, consoleName: Consoles.ps3.name, emulator: "rpcs3",
-                           emulatorChoices: [.init(id: "rpcs3", name: "RPCS3")],
-                           shortcut: status == "ready" ? Scanner.shortcut(for: item, installed: installed) : nil,
-                           appid: line?.appid, iconPath: PS3File.exists(game.icon) ? game.icon.path : nil,
-                           backgroundPath: PS3File.exists(game.background) ? game.background.path : nil, artTitle: titles?.name(game.serial) ?? game.english)
+        EmulatorLaunch.withLocated(locatedEmulators) {
+            let settings = RPCS3Settings.load(ps3File)
+            let exe = installed.emulators[.rpcs3]?.exe
+            // Without RPCS3 the games in the user's folders are still listed, and say that it's missing.
+            let root = settings.directory.map { URL(fileURLWithPath: $0) } ?? exe.flatMap(RPCS3Library.defaultDirectory) ?? URL(fileURLWithPath: "/rpcs3-not-found")
+            let library = RPCS3Library(directory: root, profile: settings.profile)
+            var existing = [String: ShortcutLine]()
+            for line in shortcuts {
+                guard let launch = EmulatorLaunch.parse(exe: line.exe, launchOptions: line.launchOptions),
+                      launch.emulator == .rpcs3, let path = launch.romPath else { continue }
+                if let game = library.resolve(path) { existing[game.serial] = line }
+            }
+            let games = library.discover(folders: folders.filter { !$0.missing }.map { URL(fileURLWithPath: $0.path) })
+            let titles = games.isEmpty ? nil : ps3Titles.load(library.directory)
+            return games.map { game in
+                let line = existing[game.serial]
+                let provider = RPCS3Trophies(library: library, game: game)
+                let panel = provider.panel(provider.snapshot(), artwork: false)
+                let status: ScanRow.Status = line != nil ? .alreadyInSteam : exe == nil ? .noEmulator : .ready
+                let item = ScanItem(romPath: game.boot.path, title: game.title, consoleId: Consoles.ps3.id, emulator: .rpcs3, coreFile: nil, status: .ready)
+                let info = [game.serial, game.region, panel.summary?.text ?? (panel.state == .error ? "Trophies unavailable" : "No trophies")].compactMap { $0 }.joined(separator: " · ")
+                return ScanRow(id: game.key, title: line?.name ?? game.title, folder: (PS3Disc(game.root)?.image ?? game.root).path, status: status,
+                               statusText: status == .noEmulator ? "Install RPCS3, or locate it in Settings." : info, consoleId: Consoles.ps3.id, consoleName: Consoles.ps3.name, emulator: "rpcs3",
+                               emulatorChoices: [.init(id: "rpcs3", name: "RPCS3")],
+                               shortcut: status == .ready ? Scanner.shortcut(for: item, installed: installed) : nil,
+                               appid: line?.appid, iconPath: PS3File.exists(game.icon) ? game.icon.path : nil,
+                               backgroundPath: PS3File.exists(game.background) ? game.background.path : nil, artTitle: titles?.name(game.serial) ?? game.english)
+            }
         }
     }
 

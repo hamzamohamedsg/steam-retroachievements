@@ -376,15 +376,18 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
 
     let located = touchExec(dir, "My PS2\(exe)")
     #expect(parse(located) == nil)
+    let first = handler()
     let params = try JSONSerialization.data(withJSONObject: ["emulator": "pcsx2", "path": located.path])
-    _ = try await handler().handle(method: "locateEmulator", params: params)
-    #expect(parse(located) == expected)
+    _ = try await first.handle(method: "locateEmulator", params: params)
+    #expect(EmulatorLaunch.withLocated(first.locatedEmulators) { parse(located) } == expected)
+    // Isolated per handler: does not leak into global matching.
+    #expect(parse(located) == nil)
 
     // Saved by an earlier run of the app.
     let saved = touchExec(dir, "Old PS2\(exe)")
     try JSONEncoder().encode(["pcsx2": saved.path]).write(to: dir.appendingPathComponent("emulators.json"))
-    _ = handler()
-    #expect(parse(saved) == expected)
+    let reloaded = handler()
+    #expect(EmulatorLaunch.withLocated(reloaded.locatedEmulators) { parse(saved) } == expected)
 }
 
 // MARK: 5. Per-emulator shortcut parsing

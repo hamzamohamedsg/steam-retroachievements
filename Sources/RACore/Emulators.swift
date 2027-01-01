@@ -369,25 +369,30 @@ public struct EmulatorLaunch: Equatable, Sendable {
         return best?.value
     }
 
-    private static let locatedLock = NSLock()
-    /// Programs the user picked with Locate…, whose names may say nothing about the emulator.
-    nonisolated(unsafe) private static var located: [String: Emulator] = [:]
+    @TaskLocal static var scopedLocated: LocatedEmulators?
+    private static let globalLocated = LocatedEmulators()
 
-    private static func locatedKey(_ path: String) -> String { path.replacingOccurrences(of: "\\", with: "/").lowercased() }
+    static func withLocated<T>(_ store: LocatedEmulators, _ body: () throws -> T) rethrows -> T {
+        try $scopedLocated.withValue(store, operation: body)
+    }
 
-    /// Has the games of a located emulator recognized by its path, until the app quits.
+    static func withLocated<T>(_ store: LocatedEmulators, _ body: () async throws -> T) async rethrows -> T {
+        try await $scopedLocated.withValue(store, operation: body)
+    }
+
+    /// Has the games of a located emulator recognized by its path (scoped to the active handler when inside `withLocated`).
     static func remember(_ emulator: Emulator, at path: String) {
-        locatedLock.withLock { located[locatedKey(path)] = emulator }
+        (scopedLocated ?? globalLocated).remember(emulator, at: path)
     }
 
     /// Drops previously located paths for `emulator` so forgotten or replaced paths stop matching.
     static func forget(_ emulator: Emulator) {
-        locatedLock.withLock { located = located.filter { $0.value != emulator } }
+        (scopedLocated ?? globalLocated).forget(emulator)
     }
 
     /// Unified name matcher shared with on-disk emulator detection, plus the programs the user located.
     static func match(_ path: String) -> Emulator? {
-        EmulatorFinder.match(path) ?? locatedLock.withLock { located[locatedKey(path)] }
+        EmulatorFinder.match(path) ?? (scopedLocated ?? globalLocated).match(path)
     }
 
     /// Shell-style splitting: double quotes, single quotes and (unless turned off) backslash escapes.
@@ -411,5 +416,27 @@ public struct EmulatorLaunch: Equatable, Sendable {
         }
         if inToken { tokens.append(current) }
         return tokens
+    }
+}
+
+/// Instance-owned map of user-located emulator paths so parallel handlers and tests never leak state globally.
+final class LocatedEmulators: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: Emulator] = [:]
+
+    private static func key(_ path: String) -> String {
+        path.replacingOccurrences(of: "\\", with: "/").lowercased()
+    }
+
+    func remember(_ emulator: Emulator, at path: String) {
+        lock.withLock { entries[Self.key(path)] = emulator }
+    }
+
+    func forget(_ emulator: Emulator) {
+        lock.withLock { entries = entries.filter { $0.value != emulator } }
+    }
+
+    func match(_ path: String) -> Emulator? {
+        lock.withLock { entries[Self.key(path)] }
     }
 }

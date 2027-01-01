@@ -74,6 +74,7 @@ public final class BridgeHandler: BridgeHandling {
     /// The ROM folders the user added, as a JSON array of paths (older versions saved one plain path).
     let folderFile: URL?
     let settingsLock = NSLock()
+    let locatedEmulators = LocatedEmulators()
     let artwork: SteamGridDB
     let rpcs3: any HTTPTransport
     let logFile: URL?
@@ -96,7 +97,7 @@ public final class BridgeHandler: BridgeHandling {
         community = folderFile.map { CommunityAchievements(directory: $0.deletingLastPathComponent(), home: home, environment: environment) }
         self.services = services; self.actions = actions; self.push = push; self.installed = installed; self.hasher = hasher
         self.folderFile = folderFile; self.artwork = artwork; self.logFile = logFile; self.home = home; self.environment = environment; self.rpcs3 = rpcs3; self.shortcutFiles = shortcutFiles
-        for (e, path) in savedEmulators() { EmulatorLaunch.remember(e, at: path) }
+        for (e, path) in savedEmulators() { locatedEmulators.remember(e, at: path) }
     }
 
     struct ShortcutParams: Decodable { var shortcut: ShortcutInfo }
@@ -140,7 +141,12 @@ public final class BridgeHandler: BridgeHandling {
     struct ScanParams: Decodable { var folders: [String]?; var folder: String?; var shortcuts: [ShortcutLine]; var consoleOverrides: [String: Int]; var emulatorOverrides: [String: Emulator] }
     struct Choice: Encodable { var id, name: String }
     struct ScanRow: Encodable {
-        var id, title, folder, status, statusText: String
+        enum Status: String, Encodable, Equatable, Sendable {
+            case ready, alreadyInSteam, noEmulator, chooseConsole
+        }
+        var id, title, folder: String
+        var status: Status
+        var statusText: String
         var consoleId: Int?, consoleName: String?, emulator: String?
         var emulatorChoices: [Choice]
         var shortcut: ShortcutSpec?
@@ -209,6 +215,12 @@ public final class BridgeHandler: BridgeHandling {
     struct ArtworkURLsParams: Decodable { var gameId: Int; var title: String }
 
     public func handle(method: String, params: Data) async throws -> Data {
+        try await EmulatorLaunch.withLocated(locatedEmulators) {
+            try await dispatch(method: method, params: params)
+        }
+    }
+
+    private func dispatch(method: String, params: Data) async throws -> Data {
         let d = JSONDecoder()
         switch method {
         case "log":
@@ -605,8 +617,8 @@ public final class BridgeHandler: BridgeHandling {
                     var saved = savedEmulators()
                     saved[p.emulator] = path
                     try saveEmulators(saved)
-                    EmulatorLaunch.forget(p.emulator)
-                    EmulatorLaunch.remember(p.emulator, at: path)
+                    locatedEmulators.forget(p.emulator)
+                    locatedEmulators.remember(p.emulator, at: path)
                 }
             } catch { return LocateEmulatorResult(path: nil, error: "Couldn't save the emulator location. Check the app's data folder.") }
         }
@@ -618,7 +630,7 @@ public final class BridgeHandler: BridgeHandling {
             var saved = savedEmulators()
             saved.removeValue(forKey: emulator)
             try saveEmulators(saved)
-            EmulatorLaunch.forget(emulator)
+            locatedEmulators.forget(emulator)
         }
     }
 
@@ -644,17 +656,17 @@ public final class BridgeHandler: BridgeHandling {
         let listed = Set(ps3.map { MatchStore.key(Self.resolvePath($0.folder)) })
         let rows = ps3 + recomp + items.filter { !listed.contains(MatchStore.key($0.romPath)) }.map { item in
             let line = inSteam[MatchStore.key(item.romPath)]
-            let (status, text): (String, String) = switch line == nil ? item.status : .alreadyInSteam {
-            case .ready: ("ready", "Ready")
-            case .alreadyInSteam: ("alreadyInSteam", "Already in Steam")
-            case .noEmulator(let hint): ("noEmulator", hint)
-            case .chooseConsole: ("chooseConsole", "Choose a console")
+            let (status, text): (ScanRow.Status, String) = switch line == nil ? item.status : .alreadyInSteam {
+            case .ready: (.ready, "Ready")
+            case .alreadyInSteam: (.alreadyInSteam, "Already in Steam")
+            case .noEmulator(let hint): (.noEmulator, hint)
+            case .chooseConsole: (.chooseConsole, "Choose a console")
             }
             let choices = item.consoleId.map(EmulatorPreference.order(for:)) ?? []
             return ScanRow(id: item.romPath, title: line?.name ?? item.title, folder: (item.romPath as NSString).deletingLastPathComponent, status: status, statusText: text,
                            consoleId: item.consoleId, consoleName: item.consoleId.flatMap(Consoles.byID)?.name, emulator: item.emulator?.rawValue,
                            emulatorChoices: choices.filter { installed.emulators[$0] != nil }.map { Choice(id: $0.rawValue, name: $0.displayName) },
-                           shortcut: status == "ready" ? Scanner.shortcut(for: item, installed: installed) : nil, appid: line?.appid)
+                           shortcut: status == .ready ? Scanner.shortcut(for: item, installed: installed) : nil, appid: line?.appid)
         }
         // Emulated games in Steam whose ROM isn't in these folders: their name and artwork can be edited all the same.
         let shown = Set(rows.compactMap(\.appid))
@@ -662,7 +674,7 @@ public final class BridgeHandler: BridgeHandling {
             guard let appid = line.appid, !shown.contains(appid) else { return nil }
             let console = Consoles.candidates(emulator: launch.emulator, coreFile: launch.coreFile, fingerprints: []).first.flatMap(Consoles.byID)
             return ScanRow(id: "steam-\(appid)", title: line.name ?? Titles.clean(rom), folder: (rom as NSString).deletingLastPathComponent,
-                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
+                           status: .alreadyInSteam, statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
                            emulator: launch.emulator.rawValue, emulatorChoices: [Choice(id: launch.emulator.rawValue, name: launch.emulator.displayName)], appid: appid)
         }
         let recompOthers = await recompOtherRows(shortcuts: p.shortcuts, excluding: shown.union(others.compactMap(\.appid)))
@@ -745,16 +757,16 @@ public final class BridgeHandler: BridgeHandling {
     private func panel(_ shortcut: ShortcutInfo, fresh: Bool, artwork: Bool, first: Bool) async -> PanelPayload {
         if CommunityAchievements.packages[shortcut.appid] != nil, let community {
             do { return try JSONDecoder().decode(PanelPayload.self, from: await community.request(shortcut.appid, "panel")) }
-            catch { return PanelPayload(state: "error", message: "Couldn’t read community achievements.") }
+            catch { return PanelPayload(state: .error, message: "Couldn’t read community achievements.") }
         }
         if Self.isPS3(shortcut) {
             // RPCS3 itself, to open its menu.
             guard let game = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions)?.romPath else { return PanelBuilder.hidden() }
             guard let provider = ps3Provider(shortcut, detected: detectedRPCS3) else {
-                var missing = PanelPayload(state: "noSet", message: game.lowercased().hasSuffix(".iso")
+                var missing = PanelPayload(state: .noSet, message: game.lowercased().hasSuffix(".iso")
                     ? "Couldn’t read this disc image (.iso). Check that it’s still there and is a PS3 game. If it’s encrypted, start it once in RPCS3."
                     : "Couldn’t locate the PS3 game. Check the RPCS3 data folder in Settings.")
-                missing.provider = "rpcs3"
+                missing.provider = .rpcs3
                 return missing
             }
             return provider.panel(provider.snapshot(), artwork: artwork, first: first ? 10 : 0)  // as many as fit in a row

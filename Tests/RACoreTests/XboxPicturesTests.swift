@@ -59,7 +59,7 @@ private final class Pushes: @unchecked Sendable {
     let params = try JSONSerialization.data(withJSONObject: ["artwork": false, "shortcut": ["appid": 7, "exe": exe, "launchOptions": "--play fh2", "name": "Forza Horizon 2"]])
 
     let first = try JSONDecoder().decode(PanelPayload.self, from: await bridge.handle(method: "getPanel", params: params))
-    try #require(first.state == "matched")
+    try #require(first.state == .matched)
     #expect(first.achievements.allSatisfy { $0.badgeURL.isEmpty })
     for _ in 0..<200 where pushes.list.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
     let picture = "data:image/png;base64," + png.base64EncodedString()

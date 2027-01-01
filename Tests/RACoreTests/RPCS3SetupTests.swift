@@ -212,7 +212,7 @@ private func chd(_ image: Data, hunk: Int = 4096, unit: Int = 2048) -> Data {
     #expect(items.map(\.title) == ["Locked"])
     #expect(items.first?.emulator == .rpcs3)
     _ = try await bridge.configurePS3(.init(directory: dir.path))
-    #expect(bridge.ps3Rows(found, folders: [.init(path: roms.path, missing: false)], shortcuts: []).map(\.status) == ["ready"])
+    #expect(bridge.ps3Rows(found, folders: [.init(path: roms.path, missing: false)], shortcuts: []).map(\.status) == [.ready])
 }
 
 @Test func ps3GamesAreListedWithoutRPCS3() throws {
@@ -221,7 +221,7 @@ private func chd(_ image: Data, hunk: Int = 4096, unit: Int = 2048) -> Data {
     try write(iso(discFiles), dir, "roms/Cube.iso")
     let (bridge, found) = handler(dir, rpcs3: nil)
     let row = try #require(bridge.ps3Rows(found, folders: [.init(path: dir.appendingPathComponent("roms").path, missing: false)], shortcuts: []).first { $0.id == "rpcs3:BLUS12345" })
-    #expect(row.status == "noEmulator" && row.shortcut == nil && row.statusText.contains("Install RPCS3"))
+    #expect(row.status == .noEmulator && row.shortcut == nil && row.statusText.contains("Install RPCS3"))
 }
 
 @Test func ps3ShortcutsOfEveryKindAreRecognized() throws {

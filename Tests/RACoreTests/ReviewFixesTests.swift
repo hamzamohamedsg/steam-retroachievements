@@ -169,7 +169,7 @@ struct ReviewFixesTests {
 
         let line = BridgeHandler.ShortcutLine(exe: "\"\(gameExe.path)\"", launchOptions: "", appid: 55, name: "My Classic Game")
         let rows = await handler.recompRows(shortcuts: [line], applicationsDirectories: [], systemDirectories: [], flatpakRoots: [])
-        #expect(rows.first(where: { $0.id == "recomp:my-recomp" })?.status == "alreadyInSteam")
+        #expect(rows.first(where: { $0.id == "recomp:my-recomp" })?.status == .alreadyInSteam)
         #expect(rows.first(where: { $0.id == "recomp:my-recomp" })?.appid == 55)
 
         let otherRows = await handler.recompOtherRows(shortcuts: [line], excluding: [])
@@ -343,6 +343,49 @@ struct ReviewFixesTests {
         let files = scanner.files(in: root).map { URL(fileURLWithPath: $0.romPath).lastPathComponent }
         #expect(files.contains("shallow.nes"))
         #expect(!files.contains("too-deep.nes"))
+    }
+
+    // MARK: - Extensible PanelProvider & Isolated LocatedEmulators
+
+    @Test func panelProviderRoundTripsKnownAndFutureCommunityIDs() throws {
+        let json = Data(#"{"provider":"future-community","state":"matched","achievements":[],"subsets":[],"news":[]}"#.utf8)
+        let decoded = try JSONDecoder().decode(PanelPayload.self, from: json)
+        #expect(decoded.provider == PanelProvider(rawValue: "future-community"))
+        #expect(decoded.state == .matched)
+
+        var ps3 = PanelPayload(state: .noSet)
+        ps3.provider = .rpcs3
+        let encoded = try JSONEncoder().encode(ps3)
+        let obj = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(obj["provider"] as? String == "rpcs3")
+        #expect(obj["state"] as? String == "noSet")
+    }
+
+    @Test func bridgeHandlersIsolateLocatedEmulatorsPerInstance() async throws {
+        let root = tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let exeA = root.appendingPathComponent("MyEmulatorA")
+        let exeB = root.appendingPathComponent("MyEmulatorB")
+        for exe in [exeA, exeB] {
+            try Data("#!/bin/sh\n".utf8).write(to: exe)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+        }
+
+        let handlerA = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in },
+                                     folderFile: root.appendingPathComponent("a/folders.json"))
+        let handlerB = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in },
+                                     folderFile: root.appendingPathComponent("b/folders.json"))
+
+        _ = try await handlerA.handle(method: "locateEmulator",
+                                      params: JSONSerialization.data(withJSONObject: ["emulator": "dolphin", "path": exeA.path]))
+        _ = try await handlerB.handle(method: "locateEmulator",
+                                      params: JSONSerialization.data(withJSONObject: ["emulator": "dolphin", "path": exeB.path]))
+
+        #expect(EmulatorLaunch.withLocated(handlerA.locatedEmulators) { EmulatorLaunch.match(exeA.path) } == .dolphin)
+        #expect(EmulatorLaunch.withLocated(handlerA.locatedEmulators) { EmulatorLaunch.match(exeB.path) } == nil)
+        #expect(EmulatorLaunch.withLocated(handlerB.locatedEmulators) { EmulatorLaunch.match(exeB.path) } == .dolphin)
+        #expect(EmulatorLaunch.withLocated(handlerB.locatedEmulators) { EmulatorLaunch.match(exeA.path) } == nil)
+        #expect(EmulatorLaunch.match(exeA.path) == nil)
     }
 
     // Minimal uncompressed ZIP builder for archive tests.

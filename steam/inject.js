@@ -518,7 +518,7 @@
     g.drawImage(picture, 0, 0, 128, 128);
     return { colour, locked: n.toDataURL("image/webp", 0.9) };
   };
-  const sagaIcons = new Map();  // The same 41 pictures recur on every counter update.
+  const communityIcons = new Map();  // Cached icon pairs for community Steam-library integrations.
   const recompIcons = new Map();  // icon name → { colour, locked }
   // The drawings themselves: making pictures of a set's 60 froze Steam for half a second when its page first opened.
   const loadRecompIcon = (icon) => {
@@ -553,17 +553,17 @@
       } catch (_) { r.colour = ""; r.badgeURL = cup; }
       finally { maskHidden(r); }
     }));
-    else if ((isRecomp(p) || isSaga(p)) && p.achievements?.length) await Promise.all(setsOf(p).map(async (sp) => {
+    else if ((isRecomp(p) || isCommunity(p)) && p.achievements?.length) await Promise.all(setsOf(p).map(async (sp) => {
       const real = await Promise.all(sp.achievements.map(async (r) => {
         if (isRecomp(p) && !recompTrophies) delete r.grade;
         let pair;
         if (r.badgeURL) {
           try {
-            if (isSaga(p)) {
-              if (!sagaIcons.has(r.localID)) sagaIcons.set(r.localID, iconPair(r.badgeURL));
-              pair = await sagaIcons.get(r.localID);
+            if (isCommunity(p)) {
+              if (!communityIcons.has(r.localID)) communityIcons.set(r.localID, iconPair(r.badgeURL));
+              pair = await communityIcons.get(r.localID);
             } else pair = await iconPair(r.badgeURL);
-          } catch (_) { if (isSaga(p)) sagaIcons.delete(r.localID); }
+          } catch (_) { if (isCommunity(p)) communityIcons.delete(r.localID); }
         }
         const { colour, locked } = pair ?? loadRecompIcon(r.icon);
         r.colour = colour;
@@ -1361,12 +1361,30 @@
     text: () => steamUI.classes("Text", "TextSize-2", "Truncate"),
   };
   const steamButton = "DialogButton _DialogLayout Secondary Focusable";
-  // RetroAchievements counts hardcore and softcore unlocks apart: each unlock says which.
+  // Local and community achievement providers. Adding a new provider means adding one entry here
+  // instead of wiring separate Maps, Sets, and reset branches across the script.
   const isPS3 = (p) => p?.provider === "rpcs3";
   const isRecomp = (p) => p?.provider === "recomp";
-  const hasTrophies = (p) => (isPS3(p) && !steamStyle) || (isRecomp(p) && recompTrophies && !!p.achievements?.some((r) => r.grade));
   const isSaga = (p) => p?.provider === "saga";
-  const isLocal = (p) => isPS3(p) || isRecomp(p) || isSaga(p);
+  const isLocal = (p) => Boolean(p?.provider);
+  const isCommunity = (p) => Boolean(p?.provider) && !isPS3(p) && !isRecomp(p);
+  const hasTrophies = (p) => (isPS3(p) && !steamStyle) || (isRecomp(p) && recompTrophies && !!p.achievements?.some((r) => r.grade));
+  const PROVIDERS = {
+    rpcs3: { pageKey: "ps3", hasPlaytime: false, refresh: () => loadTrophyIcons().catch((e) => log("error", `trophy icons: ${e?.message ?? e}`)) },
+    recomp: { pageKey: "recomp", hasPlaytime: true },
+    saga: { pageKey: null, hasPlaytime: false },
+  };
+  const localGames = new Map(), providerGen = new Map();
+  const providerGames = (name) => {
+    let set = localGames.get(name);
+    if (!set) localGames.set(name, set = new Set());
+    return set;
+  };
+  const genOf = (name) => providerGen.get(name) ?? 0;
+  const bumpGen = (name) => { providerGen.set(name, genOf(name) + 1); };
+  const snapshotGens = () => new Map(providerGen);
+  const genUnchanged = (name, snap) => !name || genOf(name) === (snap.get(name) ?? 0);
+  const ps3Games = providerGames("rpcs3"), recompGames = providerGames("recomp");
   const showGrade = (r) => !!r?.grade && (r.localID?.startsWith("recomp:") ? recompTrophies : !steamStyle);
   const trophy = (doc, item, extra = "") => {
     const grade = typeof item === "string" ? item : showGrade(item) && item.grade;
@@ -1532,7 +1550,7 @@
   const subsetViewKey = (sp) => `set:${setKey(sp)}`;
   const hasSet = (sp) => sp?.state === "matched" && !!sp.achievements?.length;
   const setViews = (p, appid) => {
-    if (!p || p.state !== "matched" || isPS3(p) || isSaga(p)) return [];
+    if (!p || p.state !== "matched" || isPS3(p) || isCommunity(p)) return [];
     const subs = (p.subsets ?? []).filter(hasSet);
     if (!subs.length) return [];
     const app = appStore.GetAppOverviewByAppID(appid);
@@ -1583,9 +1601,9 @@
     if (unlocked.length > 1) rows.push(iconRow(doc, unlocked.slice(1)));
     if (locked.length) rows.push(labelled(hasTrophies(p) ? "Locked Trophies" : "Locked Achievements", iconRow(doc, locked), unlocked.length > 0));
     if (p.subsets?.length) rows.push(labelled("Subsets", subsetRow(doc, p), unlocked.length > 0 || locked.length > 0));
-    const body = s && el(doc, "div", { class: c(D, "Body") }, isSaga(p) && p.notice && el(doc, "div", { class: "sra-notice" }, p.notice), rows,
+    const body = s && el(doc, "div", { class: c(D, "Body") }, isCommunity(p) && p.notice && el(doc, "div", { class: "sra-notice" }, p.notice), rows,
       el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: openPage }, hasTrophies(p) ? "View My Trophies" : "View My Achievements"));
-    return section(doc, hasTrophies(p) ? "Trophies" : isPS3(p) || isSaga(p) ? "Achievements" : isRecomp(p) ? "Recomp Achievements" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
+    return section(doc, hasTrophies(p) ? "Trophies" : isPS3(p) || isCommunity(p) ? "Achievements" : isRecomp(p) ? "Recomp Achievements" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
   };
 
 
@@ -1641,7 +1659,7 @@
   const sel = (cls) => "." + CSS.escape((cls ?? "").split(" ")[0]);
 
   // Signing in and choosing the game happen on the desktop library page; Big Picture only says so.
-  const messageSection = (doc, p) => section(doc, hasTrophies(p) ? "Trophies" : current?.bpm || isPS3(p) || isSaga(p) ? "Achievements" : isRecomp(p) ? "Recomp Achievements" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
+  const messageSection = (doc, p) => section(doc, hasTrophies(p) ? "Trophies" : current?.bpm || isPS3(p) || isCommunity(p) ? "Achievements" : isRecomp(p) ? "Recomp Achievements" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
     el(doc, "div", { class: c(K.details(), "Body") + " sra-message" },
       el(doc, "div", {}, current?.bpm && (p.state === "signedOut" || p.state === "notMatched") ? `${p.message} Do this on the desktop library page.` : p.message),
       !current?.bpm && p.state === "signedOut" && el(doc, "button", { class: steamButton, onclick: () => openSettings(null, "account") }, "Sign In"),
@@ -1679,7 +1697,7 @@
     if (current.bpm) {
       // Like a Steam game: unlocks in the ACTIVITY feed, the achievements section under YOUR STUFF, other players under COMMUNITY, details and links under GAME INFO.
       const tab = bpmTab(doc), p = payload, S = steamUI.classes("SeekTarget", "SpotlightLeftColumn").SeekTarget;
-      if (isSaga(p)) { current.tab = tab; return; } // Steam renders its own tabs for regular library games.
+      if (isCommunity(p)) { current.tab = tab; return; } // Steam renders its own tabs for regular library games.
       const nodes = (tab === 0 ? [p.game ? activitySection(doc, p) : messageSection(doc, p)]
         : tab === 1 ? [p.summary ? bpmStuff(doc, p) : messageSection(doc, p), boardSets(p).length && bpmLeaderboards(doc, boardSets(p), p)]
         : tab === 2 ? [p.game ? bpmCommunity(doc, p) : messageSection(doc, p)]
@@ -1701,13 +1719,13 @@
     if (p.game && sets.length && !(isLocal(p) && p.state === "error")) { const lb = leaderboardsSection(doc, sets, p); main.after(lb); current.nodes.push(lb); }
     main.querySelectorAll(".sra-iconrow").forEach((w) => w.sraFit?.());  // the subset row shows every icon
     current.partial = !!p.game && !pageDrawn(doc);
-    if (isSaga(p)) {
+    if (isCommunity(p)) {
       // The seeded Steam app can also draw a second achievements card.
       // Keep its store links, game info and native activity. Add only the local unlocks.
       const highlight = K.ach().HighlightDiv;
       if (highlight) {
-        main.setAttribute("data-sra-saga", "");
-        main.append(el(doc, "style", {}, `[data-sra-saga] ~ * [role="region"]:has(${sel(highlight)}) { display: none; }`));
+        main.setAttribute("data-sra-community", "");
+        main.append(el(doc, "style", {}, `[data-sra-community] ~ * [role="region"]:has(${sel(highlight)}) { display: none; }`));
       }
       if (activity.mine && p.achievements?.some((r) => r.unlockedDay)) {
         const feed = steamUI.findClass(doc, "ActivityFeedContainer");
@@ -3203,28 +3221,34 @@
     trophyIcons = icons;
     refreshCSS();
   };
-  // RPCS3, its folder or its user is another one now, or a trophy-style switch flipped: refresh that provider's data.
-  let ps3Setup = 0, recompSetup = 0;  // which one an answer is about
-  const ps3Changed = async (which = "rpcs3") => {
-    const rpcs3 = which === "rpcs3", match = rpcs3 ? isPS3 : isRecomp;
-    if (rpcs3) ps3Setup++; else recompSetup++;
+  // A local provider's folder, user, or trophy-style switch changed: drop its cached state and resync.
+  const resetProvider = async (which = "rpcs3") => {
+    const spec = PROVIDERS[which] ?? {};
+    const match = (p) => p?.provider === which;
+    bumpGen(which);
     for (const [id, v] of [...seeded]) if (match(v.payload)) feedSteam(id, null);
-    if (rpcs3) {
-      for (const [id, session] of sessions) if (session.ps3) sessions.delete(id);
-      for (const id of ps3Games) forgetProgress(id);
-      ps3Games.clear();
-    } else {
-      for (const [id, session] of sessions) if (session.local && !session.ps3 && !session.community) sessions.delete(id);
-      for (const id of recompGames) { forgetProgress(id); removePlaytime(id); }
-      recompGames.clear();
-      savePlaytimes();
+    for (const [id, session] of sessions) {
+      const sameProvider = session.provider ? session.provider === which
+        : (which === "rpcs3" ? !!session.ps3 : (!!session.local && !session.ps3 && !session.community));
+      if (sameProvider) sessions.delete(id);
     }
+    const games = providerGames(which);
+    for (const id of games) {
+      forgetProgress(id);
+      if (spec.hasPlaytime) removePlaytime(id);
+    }
+    games.clear();
+    if (spec.hasPlaytime) savePlaytimes();
     for (const [id, page] of [...pages]) if (!page.payload || match(page.payload)) pages.delete(id);
-    if (current && (!current.payload || match(current.payload))) { removePanel(); startOver(rpcs3 ? { ps3: null } : { recomp: null }); }  // one that's still loading could be theirs
+    if (current && (!current.payload || match(current.payload))) {
+      removePanel();
+      startOver(spec.pageKey ? { [spec.pageKey]: null } : {});  // one that's still loading could be theirs
+    }
     refreshCSS();
-    if (rpcs3) loadTrophyIcons().catch((e) => log("error", `trophy icons: ${e?.message ?? e}`));
+    spec.refresh?.();
     await syncLocal(await listShortcuts());
   };
+  const ps3Changed = resetProvider;
 
   // navigator.clipboard exists in Steam's desktop window (checked 2026-11-09) but needs that window focused; execCommand is the fallback.
   const copyText = async (doc, area) => {
@@ -4329,7 +4353,7 @@
   const seedOf = (appid, p, steamid, set = p) => {
     const rows = set.achievements, key = ["achievements", appid], done = earnedIn(set), complete = done > 0 && done === rows.length;
     // A trophy's grade goes the same way, for the icon before its description.
-    const baseIcon = (r, locked) => (isRecomp(p) || isSaga(p)) ? (locked ? r.lockedURL : r.colour)
+    const baseIcon = (r, locked) => (isRecomp(p) || isCommunity(p)) ? (locked ? r.lockedURL : r.colour)
       : isPS3(p) ? ((!locked && r.colour) || r.badgeURL)
       : r.badgeURL.replace(/(_lock)?\.png$/, locked ? "_lock.png" : ".png");
     const icon = (r, locked) => showGrade(r) ? `${baseIcon(r, locked)}#${r.grade.toLowerCase()}` : baseIcon(r, locked);
@@ -4443,11 +4467,11 @@
     }
   };
   const loadForOverlay = safe(async (appid, method) => {
-    const account = accountVersion, setup = ps3Setup;
+    const account = accountVersion, gens = snapshotGens();
     const shortcut = await steamUI.shortcut(appid);
     if (!shortcut.exe || disposed) return;
     const panel = await askPanel(method, shortcut);
-    if (!disposed && account === accountVersion && setup === ps3Setup && tracksAchievements(appid)) feedSteam(appid, panel);
+    if (!disposed && account === accountVersion && genUnchanged(panel?.provider, gens) && tracksAchievements(appid)) feedSteam(appid, panel);
   });
   const overlays = new WeakMap();  // Steam's overlay window → whether it was open at the last tick
   let lastInGame = null;  // the Game Mode in-game Achievements route at the last tick
@@ -4476,14 +4500,12 @@
   // A failed sync (RA or the app not answering) changes nothing and tries again in a minute; so do the games RA failed to answer for.
   let playtimeRetry = null;
   const retryPlaytimes = () => { clearTimeout(playtimeRetry); playtimeRetry = setTimeout(() => syncPlaytimes(), 60000); };
-  const ps3Games = new Set(), recompGames = new Set();
   const syncLocal = safe(async (shortcuts) => {
-    const pSetup = ps3Setup, rSetup = recompSetup;
+    const gens = snapshotGens();
     for (const r of await call("localProgress", { shortcuts }, 180000)) {
-      if (disposed || (r.provider === "rpcs3" && pSetup !== ps3Setup) || (r.provider === "recomp" && rSetup !== recompSetup)) continue;
+      if (disposed || !genUnchanged(r.provider, gens)) continue;
+      if (r.provider) providerGames(r.provider).add(r.appid);
       const ps3 = r.provider === "rpcs3";
-      if (ps3) ps3Games.add(r.appid);
-      else if (r.provider === "recomp") recompGames.add(r.appid);
       const isTrophy = (ps3 && !steamStyle) || (r.provider === "recomp" && recompTrophies && !!r.trophies);
       if (r.total) setProgress(r.appid, { ...r, ps3: isTrophy, local: true }); else forgetProgress(r.appid);
       if (r.lastPlayed) {
@@ -5281,11 +5303,11 @@
           if (!shortcut.exe) continue;  // Steam's details didn't arrive in time: ask again next round
           const panel = await askPanel("getPanel", shortcut, { artwork: false });
           if (sessions.get(appid) !== s) {  // the game was closed meanwhile
-            if (isLocal(panel)) await lastLocalLook(appid, Object.assign(s, { local: shortcut, ps3: isPS3(panel), start: true }));
+            if (isLocal(panel)) await lastLocalLook(appid, Object.assign(s, { local: shortcut, provider: panel.provider, ps3: isPS3(panel), start: true }));
             continue;
           }
           if (isLocal(panel)) {
-            Object.assign(s, { local: shortcut, ps3: isPS3(panel), start: true, matched: true });
+            Object.assign(s, { local: shortcut, provider: panel.provider, ps3: isPS3(panel), start: true, matched: true });
           } else {
             if (panel?.state === "error") throw new Error(panel.message);  // RA is unreachable: ask again, or the whole session has no toasts
             if (panel?.state === "matched") {

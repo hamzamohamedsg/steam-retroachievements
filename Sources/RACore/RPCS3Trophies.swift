@@ -59,14 +59,14 @@ struct RPCS3Trophies: LocalSource {
 
     /// `first`: without `artwork`, how many unlocked and how many locked trophies get their picture all the same.
     func panel(_ snapshot: Snapshot?, artwork: Bool, first: Int) -> PanelPayload {
-        var p = PanelPayload(state: "noSet", message: "No trophy set found for this game.", consoleId: Consoles.ps3.id)
-        p.provider = "rpcs3"
+        var p = PanelPayload(state: .noSet, message: "No trophy set found for this game.", consoleId: Consoles.ps3.id)
+        p.provider = .rpcs3
         var details = [PanelPayload.Detail(label: "Serial", value: game.serial), .init(label: "RPCS3 user", value: library.profile)]
         if let region = game.region { details.append(.init(label: "Region", value: region)) }
         let cover = artwork ? PS3File.png(PS3File.read(game.icon)) : nil
         p.game = .init(localID: game.key, title: game.title, consoleName: Consoles.ps3.name, iconURL: cover ?? "", raURL: "", details: details)
         guard !game.sets.isEmpty else { return p }
-        p.state = "error"
+        p.state = .error
         p.message = "Trophy data is incomplete or busy. Waiting for RPCS3."
         guard let snapshot else { return p }
         let day = PanelBuilder.dayText(.current, .current)
@@ -134,7 +134,7 @@ struct RPCS3Trophies: LocalSource {
         let earned = rows.filter(\.unlocked)
         let percent = earned.count * 100 / rows.count
         p.summary = .init(text: "\(earned.count)/\(rows.count) trophies (\(percent)%)", pointsText: "", percent: percent)
-        p.state = "matched"
+        p.state = .matched
         p.message = nil
         if skipped > 0 { p.notice = "\(skipped) of this game's \(snapshot.sets.count) trophy sets can't be read, so its trophies aren't shown." }
         return p

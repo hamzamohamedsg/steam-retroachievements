@@ -25,7 +25,7 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     var list = (1...37).map { ach($0, order: $0 + 3) }
     list += [ach(100, order: 1, earned: d1), ach(101, order: 2, earned: d3, hardcore: d3), ach(102, order: 3, earned: d2)]
     let p = build(progress(list))
-    #expect(p.state == "matched")
+    #expect(p.state == .matched)
     #expect(p.summary?.text == "You've unlocked 3/40 (7%)")
     #expect(p.summary?.pointsText == "30 / 400 points")
     #expect(p.summary?.hardcoreText == "1 in hardcore")
@@ -103,7 +103,7 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
 
 @Test func emptySetIsNoSet() {
     let p = build(progress([]))
-    #expect(p.state == "noSet")
+    #expect(p.state == .noSet)
     #expect(p.message == "No achievements for this game on RetroAchievements yet.")
     #expect(p.game?.title == "Super Mario Bros.")
 }
@@ -112,9 +112,9 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     let cached = build(progress([ach(1, order: 1)]))
     #expect(PanelBuilder.failed(cached: cached, savedAt: Date()).updatedText?.hasPrefix("Last updated") == true)
     let none = PanelBuilder.failed(cached: nil, savedAt: nil)
-    #expect(none.state == "error")
+    #expect(none.state == .error)
     #expect(none.message == "Couldn't reach RetroAchievements.")
     #expect(PanelBuilder.signedOut().message == "Sign in to RetroAchievements to see your achievements here.")
     #expect(PanelBuilder.notMatched(consoleId: 7, verification: .unchecked).message == "Couldn't find this game on RetroAchievements.")
-    #expect(PanelBuilder.hidden().state == "hidden")
+    #expect(PanelBuilder.hidden().state == .hidden)
 }

@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, setArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, openRA, steamBrowser, ps3Changed, syncLocal, sessions, recompGames, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, setArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, openRA, steamBrowser, ps3Changed, resetProvider, isLocal, isCommunity, providerGames, loadForOverlay, syncLocal, sessions, recompGames, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
 function client(storage = new Map()) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
@@ -2049,4 +2049,48 @@ test("openRA and steamBrowser reject non-https URLs in Big Picture", () => {
     "steam://openurl/https://retroachievements.org/game/1",
     "steam://openurl/https://github.com/dev/game",
   ]);
+});
+
+test("future local/community providers work with isLocal, isCommunity, resetProvider, and loadForOverlay generation guards", async () => {
+  const c = client();
+  const futurePayload = { state: "matched", provider: "future-community", game: { localID: "fc:1", title: "Future", details: [] }, achievements: [] };
+  assert.equal(c.isLocal(futurePayload), true);
+  assert.equal(c.isCommunity(futurePayload), true);
+  assert.equal(c.isLocal({ state: "matched", achievements: [] }), false);
+  assert.equal(c.isCommunity({ state: "matched", provider: "rpcs3" }), false);
+  assert.equal(c.isCommunity({ state: "matched", provider: "recomp" }), false);
+
+  // resetProvider isolates state by provider name even for a brand-new provider.
+  c.sessions.set(1, { local: { appid: 1 }, provider: "future-community", matched: true });
+  c.sessions.set(2, { local: { appid: 2 }, provider: "rpcs3", ps3: true, matched: true });
+  c.providerGames("future-community").add(1);
+  c.progress.set(1, { unlocked: 1, total: 2, local: true });
+  await c.resetProvider("future-community");
+  assert.equal(c.sessions.has(1), false);
+  assert.equal(c.sessions.has(2), true);
+  assert.equal(c.progress.has(1), false);
+
+  // loadForOverlay drops a stale in-flight recomp panel if resetProvider('recomp') runs meanwhile.
+  c.apps.set(30, { appid: 30, app_type: 1073741824 });
+  c.steamUI.details = async () => ({ strShortcutExe: "/recomplauncher", strShortcutLaunchOptions: "--play g" });
+  c.steamUI.achievementStore = () => ({ m_mapMyAchievements: new Map(), m_mapGlobalAchievements: new Map() });
+  let resolvePanel;
+  c.w.__sra_send = (raw) => {
+    const { id, method } = JSON.parse(raw);
+    if (method === "log") return;
+    if (method === "getPanel") {
+      resolvePanel = () => c.w.__sra.receive({
+        id,
+        result: { state: "matched", provider: "recomp", game: { localID: "recomp:g", title: "G", details: [] }, achievements: [{ localID: "recomp:g:1", title: "A", description: "B", unlocked: true, points: 10, badgeURL: "", icon: "trophy" }] },
+      });
+    } else {
+      queueMicrotask(() => c.w.__sra.receive({ id, result: [] }));
+    }
+  };
+  const pendingOverlay = c.loadForOverlay(30, "getPanel");
+  await new Promise(setImmediate);
+  await c.resetProvider("recomp");
+  resolvePanel();
+  await pendingOverlay;
+  assert.equal(c.seeded.has(30), false);
 });

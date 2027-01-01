@@ -4,7 +4,7 @@ extension BridgeHandler {
     struct RecompOptions: Encodable { var path: String?; var custom: Bool? }
     struct RecompSelection: Decodable { var directory: String? }
     struct LocalPoll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
-    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: String; var minutes, lastPlayed: Int?; var trophies: Bool? = nil }
+    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: PanelProvider; var minutes, lastPlayed: Int?; var trophies: Bool? = nil }
     struct RecompNameRow: Encodable, Equatable { var appid: UInt32; var gameName, recompName, cleanName: String }
 
     private struct RecompSettings: Codable { var directory: String? }
@@ -190,11 +190,11 @@ extension BridgeHandler {
                 }
                 let panel = provider.panel(provider.snapshot(), artwork: false)
                 let console = panel.game.flatMap { $0.consoleName.isEmpty ? nil : $0.consoleName } ?? "PC"
-                let status = line != nil ? "alreadyInSteam" : source.target == nil ? "noEmulator" : "ready"
+                let status: ScanRow.Status = line != nil ? .alreadyInSteam : source.target == nil ? .noEmulator : .ready
                 let statusText: String
-                if status == "noEmulator" {
+                if status == .noEmulator {
                     statusText = "Couldn\u{2019}t find RecompLauncher. Add this game to Steam from RecompLauncher itself."
-                } else if panel.state == "matched" {
+                } else if panel.state == .matched {
                     let unlocked = panel.achievements.filter(\.unlocked).count
                     statusText = "RecompLauncher · \(unlocked) of \(panel.achievements.count) achievements"
                 } else {
@@ -205,7 +205,7 @@ extension BridgeHandler {
                 rows.append(ScanRow(id: "recomp:\(game.id)", title: title, folder: game.path, status: status,
                                     statusText: statusText, consoleId: nil, consoleName: console, emulator: "recomp",
                                     emulatorChoices: [.init(id: "recomp", name: "RecompLauncher")],
-                                    shortcut: status == "ready" ? source.target.map { RecompLauncher.shortcut(for: game.id, name: resolvedName, target: $0) } : nil,
+                                    shortcut: status == .ready ? source.target.map { RecompLauncher.shortcut(for: game.id, name: resolvedName, target: $0) } : nil,
                                     appid: line?.appid, artTitle: resolvedName, gameName: resolvedName, recompName: game.name))
             }
         }
@@ -257,7 +257,7 @@ extension BridgeHandler {
             let panel = provider.panel(provider.snapshot(), artwork: false)
             let console = panel.game.flatMap { $0.consoleName.isEmpty ? nil : $0.consoleName } ?? "PC"
             out.append(ScanRow(id: "steam-\(appid)", title: line.name.flatMap { $0.isEmpty ? nil : $0 } ?? match.id, folder: "",
-                               status: "alreadyInSteam", statusText: "Already in Steam", consoleId: nil, consoleName: console,
+                               status: .alreadyInSteam, statusText: "Already in Steam", consoleId: nil, consoleName: console,
                                emulator: "recomp", emulatorChoices: [.init(id: "recomp", name: "RecompLauncher")], appid: appid))
         }
         return out
@@ -270,18 +270,18 @@ extension BridgeHandler {
             if Self.isPS3(shortcut) {
                 // Its game is gone, or the data folder changed: no count, rather than the last one.
                 guard let provider = ps3Provider(shortcut, detected: { program }) else {
-                    counts.append(LocalProgress(appid: shortcut.appid, unlocked: 0, total: 0, provider: "rpcs3"))
+                    counts.append(LocalProgress(appid: shortcut.appid, unlocked: 0, total: 0, provider: .rpcs3))
                     continue
                 }
                 let panel = provider.panel(provider.snapshot(), artwork: false)
-                guard panel.state != "error" else { continue }
-                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: "rpcs3"))
+                guard panel.state != .error else { continue }
+                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: .rpcs3))
             } else if let provider = recompProvider(shortcut) {
                 await provider.settled()
                 let panel = provider.panel(provider.snapshot(), artwork: false)
-                guard panel.state != "error" else { continue }
+                guard panel.state != .error else { continue }
                 let played = await RecompProject.played(dataDirectory: provider.dataDirectory, gameID: provider.gameID)
-                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: "recomp",
+                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: .recomp,
                                             minutes: played.minutes, lastPlayed: played.last,
                                             trophies: panel.achievements.contains { $0.grade != nil } ? true : nil))
             }

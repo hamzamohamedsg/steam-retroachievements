@@ -1,9 +1,32 @@
 import Foundation
 
+/// Identifies a non-RetroAchievements achievement source (RPCS3, RecompLauncher, or a community integration).
+/// Extensible `RawRepresentable` so future community packages can add new IDs without breaking JSON decoding.
+public struct PanelProvider: RawRepresentable, Codable, Hashable, Sendable, ExpressibleByStringLiteral {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(stringLiteral value: String) { self.rawValue = value }
+    public init(from decoder: any Decoder) throws {
+        self.rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    public static let rpcs3: Self = "rpcs3"
+    public static let recomp: Self = "recomp"
+    public static let saga: Self = "saga"
+}
+
 /// What `steam/inject.js` draws. Field names are the contract with the script.
 public struct PanelPayload: Codable, Equatable, Sendable {
-    public var provider: String?
-    public var state: String  // "signedOut" | "hidden" | "notMatched" | "matched" | "noSet" | "error"
+    public enum State: String, Codable, Equatable, Sendable {
+        case signedOut, hidden, notMatched, matched, noSet, error
+    }
+
+    public var provider: PanelProvider?
+    public var state: State
     public var message: String?
     public var notice: String?
     public var consoleId: Int?
@@ -77,7 +100,7 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var hidden: Bool? = nil
     }
 
-    init(state: String, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {
+    init(state: State, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {
         self.state = state; self.message = message; self.notice = notice; self.consoleId = consoleId
     }
 }
@@ -88,7 +111,7 @@ public enum PanelBuilder {
 
     public static func matched(_ p: RAGameProgress, verification: Verification, emulatorName: String, stale: Bool, savedAt: Date?,
                                timeZone: TimeZone = .current, locale: Locale = .current) -> PanelPayload {
-        var out = PanelPayload(state: p.achievements.isEmpty ? "noSet" : "matched",
+        var out = PanelPayload(state: p.achievements.isEmpty ? .noSet : .matched,
                                notice: notice(verification, emulatorName: emulatorName), consoleId: p.consoleId)
         if p.achievements.isEmpty { out.message = "No achievements for this game on RetroAchievements yet." }
 
@@ -134,15 +157,15 @@ public enum PanelBuilder {
         return out
     }
 
-    public static func signedOut() -> PanelPayload { .init(state: "signedOut", message: "Sign in to RetroAchievements to see your achievements here.") }
-    public static func hidden() -> PanelPayload { .init(state: "hidden") }
+    public static func signedOut() -> PanelPayload { .init(state: .signedOut, message: "Sign in to RetroAchievements to see your achievements here.") }
+    public static func hidden() -> PanelPayload { .init(state: .hidden) }
 
     public static func notMatched(consoleId: Int?, verification: Verification) -> PanelPayload {
-        .init(state: "notMatched", message: "Couldn't find this game on RetroAchievements.", consoleId: consoleId)
+        .init(state: .notMatched, message: "Couldn't find this game on RetroAchievements.", consoleId: consoleId)
     }
 
     public static func failed(cached: PanelPayload?, savedAt: Date?) -> PanelPayload {
-        guard var cached else { return .init(state: "error", message: "Couldn't reach RetroAchievements.") }
+        guard var cached else { return .init(state: .error, message: "Couldn't reach RetroAchievements.") }
         if let savedAt { cached.updatedText = lastUpdated(savedAt) }
         return cached
     }

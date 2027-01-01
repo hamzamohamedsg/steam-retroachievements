@@ -179,7 +179,7 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     let shortcut = ShortcutInfo(appid: 11, name: "PS3", exe: launch.exe, launchOptions: launch.launchOptions)
     let p = try await bridge.handle(method: "getPanel", params: JSONEncoder().encode(["shortcut": shortcut]))
     let panel = try JSONDecoder().decode(PanelPayload.self, from: p)
-    #expect(panel.state == "noSet" && panel.game?.localID == "rpcs3:NPUB00001")
+    #expect(panel.state == .noSet && panel.game?.localID == "rpcs3:NPUB00001")
 }
 
 @Test func ps3WindowsArgumentsAndAppendedOptions() {
@@ -348,10 +348,10 @@ private func ticks(_ date: Date) -> UInt64 { UInt64(date.timeIntervalSince1970 *
     // Nothing to name the trophies with: say so, never an empty 0/0 or a made-up list.
     try write(dat(), folder, "TROPUSR.DAT")
     var p = provider.panel(provider.snapshot())
-    #expect(p.state == "error" && p.achievements.isEmpty && p.summary == nil)
+    #expect(p.state == .error && p.achievements.isEmpty && p.summary == nil)
     try write(edited("NPWR01234_00", "NPWR55555_00"), folder, "TROPCONF.SFM")
     p = provider.panel(provider.snapshot())
-    #expect(p.state == "error" && p.achievements.isEmpty)
+    #expect(p.state == .error && p.achievements.isEmpty)
     try write(xml, folder, "TROPCONF.SFM")
     #expect(provider.panel(provider.snapshot()).achievements.first?.title == "All done")
     try write(edited("All done", "Tout fini"), folder, "TROP_02.SFM")
@@ -414,7 +414,7 @@ private func ticks(_ date: Date) -> UInt64 { UInt64(date.timeIntervalSince1970 *
     let lib = RPCS3Library(directory: dir)
     let provider = RPCS3Trophies(library: lib, game: try #require(lib.game(at: root)))
     let p = provider.panel(provider.snapshot())
-    #expect(p.state == "matched" && p.achievements.count == 3 && p.achievements.filter(\.unlocked).count == 1)
+    #expect(p.state == .matched && p.achievements.count == 3 && p.achievements.filter(\.unlocked).count == 1)
     #expect(p.achievements.first { $0.title == "New" }?.unlocked == false)
 }
 
@@ -429,7 +429,7 @@ private func ticks(_ date: Date) -> UInt64 { UInt64(date.timeIntervalSince1970 *
     let lib = RPCS3Library(directory: dir)
     let provider = RPCS3Trophies(library: lib, game: try #require(lib.game(at: root)))
     let p = provider.panel(provider.snapshot())
-    #expect(p.state == "matched" && p.achievements.count == 2 && p.notice?.hasPrefix("1 of this game's 2 trophy sets") == true)
+    #expect(p.state == .matched && p.achievements.count == 2 && p.notice?.hasPrefix("1 of this game's 2 trophy sets") == true)
 
     // Both installed, then one can't be read: it keeps what it last said and the other's trophy still pops up.
     let second = folder.deletingLastPathComponent().appendingPathComponent("NPWR55555_00")
@@ -486,7 +486,7 @@ func ps3ConsoleClockOffsetStillAnnounces(file: String, offset: Double) async thr
         let shortcut = ShortcutInfo(appid: 7, name: "PS3", exe: exe, launchOptions: options)
         return try JSONDecoder().decode(PanelPayload.self, from: try await bridge.handle(method: "getPanel", params: JSONEncoder().encode(["shortcut": shortcut])))
     }
-    #expect(try await panel("\"\(exe)\"", "").state == "hidden")
+    #expect(try await panel("\"\(exe)\"", "").state == .hidden)
     #expect(try await panel("\"\(exe)\"", "--no-gui \"\(dir.path)/Game.iso\"").message?.contains("disc image") == true)
     #if os(Windows)
     // EmuDeck starts its own script, which says nothing about where RPCS3 is.
@@ -593,7 +593,7 @@ private func disc(trophies: Data = trp()) -> [String: Data] {
     // An encrypted image still names its trophy set. RPCS3, which has the key, installs the rest.
     try iso(disc(trophies: Data(repeating: 7, count: 4096))).write(to: file)
     let provider = RPCS3Trophies(library: lib, game: try #require(lib.game(at: file)))
-    #expect(provider.panel(provider.snapshot()).state == "error")
+    #expect(provider.panel(provider.snapshot()).state == .error)
     let folder = lib.trophies.appendingPathComponent("NPWR01234_00")
     try write(xml, folder, "TROPCONF.SFM")
     try write(dat(), folder, "TROPUSR.DAT")

@@ -212,7 +212,7 @@ actor CommunityAchievements {
             try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
             let reader = try await CommunityReader.start(verified.data, directory: directory, steamApps: apps)
             let panel = try JSONDecoder().decode(PanelPayload.self, from: await reader.send("panel"))
-            guard panel.state == "matched", panel.achievements.count == package.game.count else { throw Failure.reader }
+            guard panel.state == .matched, panel.achievements.count == package.game.count else { throw Failure.reader }
             try verified.data.write(to: archiveURL(verified.sha256), options: .atomic)
             try verified.sha256.write(to: cachedHashFile(id), atomically: true, encoding: .utf8)
             try verified.sha256.write(to: selectionFile(id), atomically: true, encoding: .utf8)

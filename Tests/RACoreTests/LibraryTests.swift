@@ -193,7 +193,7 @@ private func recentJSON(_ rows: [[String: Any]]) throws -> Data {
     let ghost = ShortcutInfo(appid: 99, name: "SMB", exe: "", launchOptions: "", gameId: 1446, consoleId: 7)
     let params = try JSONEncoder().encode(["shortcut": ghost])
     let payload = try JSONDecoder().decode(PanelPayload.self, from: try await handler.handle(method: "getPanel", params: params))
-    #expect(payload.state == "matched" && payload.game?.id == 1446 && payload.notice == nil && payload.achievements.count == 1)
+    #expect(payload.state == .matched && payload.game?.id == 1446 && payload.notice == nil && payload.achievements.count == 1)
 
     for _ in 0..<50 where pushed.items.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
     #expect(pushed.items.first?.contains(#""appid":99"#) == true)

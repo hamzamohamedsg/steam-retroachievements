@@ -254,7 +254,7 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     #expect(beaten.achievements.map(\.localID) == ["recomp:g:1", "recomp:g:2", "recomp:g:3"])
     // Bonus achievements are a subset, as RetroAchievements has them: RecompLauncher counts them apart too.
     let bonus = try #require(beaten.subsets.first)
-    #expect(beaten.subsets.count == 1 && bonus.state == "matched" && bonus.provider == "recomp" && bonus.subsets.isEmpty)
+    #expect(beaten.subsets.count == 1 && bonus.state == .matched && bonus.provider == .recomp && bonus.subsets.isEmpty)
     #expect(bonus.game?.title == "Game [Subset - Bonus]" && bonus.game?.localID == "recomp:g:bonus" && bonus.game?.raURL == beaten.game?.raURL)
     #expect(bonus.achievements.map(\.localID) == ["recomp:g:4"])
     #expect(bonus.summary?.text == "You've unlocked 0/1 (0%)" && bonus.summary?.pointsText == "0 / 50 points" && bonus.summary?.awardText == nil)
@@ -277,19 +277,19 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
 
     // Messages: missing data folder, no list without/with status.json, corrupt store.json.
     let missing = RecompAchievements(dataDirectory: data.appendingPathComponent("nope"), gameID: "g", title: "G")
-    #expect(missing.panel(missing.snapshot()).state == "noSet")
+    #expect(missing.panel(missing.snapshot()).state == .noSet)
     #expect(missing.panel(missing.snapshot()).message == "Couldn't find RecompLauncher's data folder.")
 
     let noList = RecompAchievements(dataDirectory: data, gameID: "unknown", title: "Unknown")
     let signedOut = noList.panel(noList.snapshot())
-    #expect(signedOut.state == "noSet" && signedOut.game?.localID == "recomp:unknown" && signedOut.message == "Sign in to RecompLauncher to earn achievements in this game.")
+    #expect(signedOut.state == .noSet && signedOut.game?.localID == "recomp:unknown" && signedOut.message == "Sign in to RecompLauncher to earn achievements in this game.")
     try writeJSON(["signedIn": true], data, "achievements/status.json")
     #expect(noList.panel(noList.snapshot()).message == "Open this game's Achievements tab in RecompLauncher once to load its achievements. Not every game has them.")
 
     for broken in ["{bad", "[]", "", #"{"unlocks": {}}"#, #"{"unlocks": "x"}"#] {
         try writeFile(Data(broken.utf8), data, "achievements/store.json")
         let err = prov.panel(prov.snapshot())
-        #expect(err.state == "error" && err.message == "RecompLauncher's achievements can't be read right now.")
+        #expect(err.state == .error && err.message == "RecompLauncher's achievements can't be read right now.")
     }
 }
 
@@ -331,7 +331,7 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     for method in ["getPanel", "refreshPanel"] {
         let raw = try await bridge.handle(method: method, params: JSONEncoder().encode(["shortcut": recompGame]))
         let panel = try JSONDecoder().decode(PanelPayload.self, from: raw)
-        #expect(panel.state == "matched" && panel.provider == "recomp" && panel.summary?.text == "You've unlocked 3/4 (75%)")
+        #expect(panel.state == .matched && panel.provider == .recomp && panel.summary?.text == "You've unlocked 3/4 (75%)")
     }
 
     try writeJSON(["installed": ["demo": ["id": "demo", "name": "Demo Recomp", "path": home.path, "repo": "someone/demo", "version": "1.2", "installed_at": started,
@@ -510,7 +510,7 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     try writeFile(Data(storeJSON.utf8), data, "achievements/store.json")
     let prov = RecompAchievements(dataDirectory: data, gameID: "g", title: "Edge")
     let panel = prov.panel(prov.snapshot())
-    #expect(panel.state == "matched")
+    #expect(panel.state == .matched)
     #expect(panel.achievements.map(\.localID) == ["recomp:g:0", "recomp:g:1", "recomp:g:2", "recomp:g:3", "recomp:g:4"])
     #expect(panel.achievements[0].unlocked && panel.achievements[0].hardcore && panel.achievements[0].points == 5)
     #expect(panel.achievements[1].unlocked && panel.achievements[1].unlockedAt == nil && panel.achievements[1].points == 10)
@@ -535,11 +535,11 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     try writeJSON(["unlocks": []], data, "achievements/store.json")
     let monitor = LocalMonitor<RecompAchievements>(), provider = RecompAchievements(dataDirectory: data, gameID: "pack", title: "Pack")
     let since = Date(timeIntervalSince1970: Double(started))
-    #expect(await monitor.poll(provider, appid: 1, start: true, since: since).panel?.state == "noSet")
+    #expect(await monitor.poll(provider, appid: 1, start: true, since: since).panel?.state == .noSet)
     // Only now does the launcher say which of the pack's games it started.
     try writeJSON(["sessions": ["s": ["game": "pack--a", "started": started]], "unlocks": [["game": "pack--a", "id": 1, "at": started + 5]]], data, "achievements/store.json")
     let update = await monitor.poll(provider, appid: 1, start: false, since: since)
-    #expect(update.unlocks == ["recomp:pack--a:1"] && update.panel?.state == "matched")
+    #expect(update.unlocks == ["recomp:pack--a:1"] && update.panel?.state == .matched)
 }
 
 @Test func recompProgressDecodingClampingAndSnapshot() async throws {
@@ -611,7 +611,7 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     ] {
         try writeFile(Data(bad.utf8), data, "achievements/store.json")
         let p = prov.panel(prov.snapshot())
-        #expect(p.state == "matched" && p.achievements.allSatisfy { $0.progress == nil })
+        #expect(p.state == .matched && p.achievements.allSatisfy { $0.progress == nil })
     }
 
     // Wrong types inside a pair leave siblings intact.
@@ -795,7 +795,7 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     let missingRows = await bridge.recompRows(shortcuts: [], applicationsDirectories: [], systemDirectories: [],
                                                 optDirectory: home.appendingPathComponent("empty-opt"), flatpakRoots: [])
     #expect(missingRows.map(\.id) == ["recomp:alpha", "recomp:beta", "recomp:gamma"])
-    #expect(missingRows.allSatisfy { $0.status == "noEmulator" && $0.shortcut == nil && $0.consoleId == nil })
+    #expect(missingRows.allSatisfy { $0.status == .noEmulator && $0.shortcut == nil && $0.consoleId == nil })
     #expect(missingRows.first?.statusText == "Couldn\u{2019}t find RecompLauncher. Add this game to Steam from RecompLauncher itself.")
     #expect(missingRows.first?.consoleName == "Nintendo 64" && missingRows[1].consoleName == "PC")
 
@@ -883,11 +883,11 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
                                        optDirectory: home.appendingPathComponent("empty-opt"), flatpakRoots: flatpakRoots)
     // alpha (alreadyInSteam, appid 101), beta (ready, shortcut), gamma (ready, shortcut), Portable Steam (alreadyInSteam, appid 102)
     let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-    #expect(byID["recomp:alpha"]?.status == "alreadyInSteam" && byID["recomp:alpha"]?.title == "Alpha Steam Name" && byID["recomp:alpha"]?.appid == 101)
+    #expect(byID["recomp:alpha"]?.status == .alreadyInSteam && byID["recomp:alpha"]?.title == "Alpha Steam Name" && byID["recomp:alpha"]?.appid == 101)
     #expect(byID["recomp:alpha"]?.statusText == "RecompLauncher · 1 of 2 achievements")
-    #expect(byID["recomp:beta"]?.status == "ready" && byID["recomp:beta"]?.statusText == "RecompLauncher" && byID["recomp:beta"]?.shortcut != nil)
-    #expect(byID["recomp:gamma"]?.status == "ready")
-    #expect(byID["recomp:p-one"]?.status == "alreadyInSteam" && byID["recomp:p-one"]?.appid == 102)
+    #expect(byID["recomp:beta"]?.status == .ready && byID["recomp:beta"]?.statusText == "RecompLauncher" && byID["recomp:beta"]?.shortcut != nil)
+    #expect(byID["recomp:gamma"]?.status == .ready)
+    #expect(byID["recomp:p-one"]?.status == .alreadyInSteam && byID["recomp:p-one"]?.appid == 102)
     #expect(rows.map(\.title) == rows.map(\.title).sorted())
 
     // scanGames places recomp rows after PS3 rows and before ROM rows, and appends steam-<appid> for unmatched/duplicate shortcuts.
@@ -1390,7 +1390,7 @@ private final class AsyncStubTransport: HTTPTransport, @unchecked Sendable {
     #expect(pack.artTitle == "Dual Pack PC Recomp")
 
     // Non-recomp rows omit gameName and recompName from JSON.
-    let romRow = BridgeHandler.ScanRow(id: "r", title: "ROM", folder: "/r", status: "ready", statusText: "Ready",
+    let romRow = BridgeHandler.ScanRow(id: "r", title: "ROM", folder: "/r", status: .ready, statusText: "Ready",
                                        consoleId: 1, consoleName: "NES", emulator: "retroarch", emulatorChoices: [])
     let romJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(romRow)) as? [String: Any])
     #expect(romJSON["gameName"] == nil && romJSON["recompName"] == nil)

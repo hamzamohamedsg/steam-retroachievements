@@ -43,7 +43,7 @@ struct EchoHandler: BridgeHandling {
     let params = try JSONEncoder().encode(["shortcut": smb()])
     let result = try await handler.handle(method: "getPanel", params: params)
     let payload = try JSONDecoder().decode(PanelPayload.self, from: result)
-    #expect(payload.state == "matched")
+    #expect(payload.state == .matched)
     #expect(payload.updatedText?.hasPrefix("Last updated") == true)
 }
 

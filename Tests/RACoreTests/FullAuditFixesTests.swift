@@ -221,7 +221,7 @@ struct FullAuditFixesTests {
         try Data(storeJSON.utf8).write(to: dataDir.appendingPathComponent("achievements/store.json"))
         let prov = RecompAchievements(dataDirectory: dataDir, gameID: "old-id", title: "Chained")
         let panel = prov.panel(prov.snapshot())
-        #expect(panel.state == "matched")
+        #expect(panel.state == .matched)
         #expect(panel.game?.consoleName == "PlayStation 3")
         #expect(panel.achievements.count == 1 && panel.achievements[0].unlocked && panel.achievements[0].title == "HexAch")
 
@@ -231,7 +231,7 @@ struct FullAuditFixesTests {
         try Data(#"{"unlocks":[{"game":"pack--a","id":1,"at":1700000100,"casual":false}]}"#.utf8).write(to: dataDir.appendingPathComponent("achievements/store.json"))
         let packProv = RecompAchievements(dataDirectory: dataDir, gameID: "pack", title: "Pack")
         let packPanel = packProv.panel(packProv.snapshot())
-        #expect(packPanel.state == "matched" && packPanel.achievements.first?.title == "SubAch")
+        #expect(packPanel.state == .matched && packPanel.achievements.first?.title == "SubAch")
     }
 
     @Test func configureRecompCustomDirectoryAndRemoveRomFolderBySymlink() async throws {
@@ -285,7 +285,7 @@ struct FullAuditFixesTests {
         let prov = RPCS3Trophies(library: lib, game: game)
         let snap = RPCS3Trophies.Snapshot(profile: lib.trophies.path, states: [:], sets: ["NPWR01234_00"], unreadable: [])
         let panel = prov.panel(snap, artwork: false)
-        #expect(panel.state == "matched")
+        #expect(panel.state == .matched)
         #expect(panel.achievements.first?.title == "Real Title")
     }
 
