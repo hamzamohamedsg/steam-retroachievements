@@ -680,15 +680,6 @@
     markEmpty(appid, kind, !pick);
     markOwn(appid, kind, !!pick?.own);
   };
-  // The middle of a cover as a square icon, as base64 PNG data. Null when the cover can't be read.
-  const coverIcon = async (src) => {
-    const cover = await loadImage(src).catch(() => null);
-    if (!cover) return null;
-    const [n, g] = drawing(256, 256), side = Math.min(cover.width, cover.height);
-    g.imageSmoothingQuality = "high";
-    g.drawImage(cover, (cover.width - side) / 2, (cover.height - side) / 2, side, side, 0, 0, 256, 256);
-    return n.toDataURL("image/png").split(",")[1];
-  };
   // The best image of each of `kinds`, for a game picked by hand or else found by title. Returns the kinds there was nothing for.
   const autoArt = async (appid, title, gameId, kinds, onlyMissing = false, ps3 = false) => {
     if (!kinds.length) return [];
@@ -706,16 +697,6 @@
       } else if (art.icon && !art.iconPath) {
         const saved = await call("saveArtworkIcon", { appid, data: art.icon }, 60000);
         art.iconPath = saved.iconPath;
-      }
-    }
-    // Without one, Steam shows the icon of the program that starts the game: RecompLauncher's or the emulator's. A PS3 game has its own.
-    if (!ps3 && kinds.includes("icon") && !art.icon) {
-      const cover = art.images.find((i) => i.assetType === ART_TYPES.grid);
-      const src = cover ? `data:image/${cover.ext === "jpg" ? "jpeg" : cover.ext};base64,${cover.data}` : artOf(appid)?.grid;
-      const data = src && await coverIcon(src);
-      if (data) {
-        art.iconPath = (await call("saveArtworkIcon", { appid, data }, 60000)).iconPath;
-        art.icon = data;
       }
     }
     await applyArt(appid, art);

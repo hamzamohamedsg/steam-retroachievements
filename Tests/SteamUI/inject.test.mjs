@@ -169,43 +169,6 @@ test("an oversized logo is shrunk to Steam's own size before it's saved; other p
   assert.deepEqual(c.drawn, [[0, 0, 904, 720]]);
 });
 
-test("a game SteamGridDB has no icon for gets one cut from its cover, not the launcher's", async () => {
-  const c = artClient({ cover: [600, 900], "saved-cover.png": [600, 900] }), icons = [], asked = [];
-  let found = { images: [{ assetType: 0, ext: "png", data: "cover" }] };
-  c.apps.set(12, { appid: 12 });
-  c.w.appStore.GetCustomImageURLs = (_, type) => type === 0 ? ["saved-cover.png"] : [];
-  c.w.appStore.GetIconURLForApp = () => "launcher.png";
-  c.w.SteamClient.Apps.SetShortcutIcon = (...args) => icons.push(args);
-  c.w.__sra_send = (raw) => {
-    const { id, method, params } = JSON.parse(raw);
-    if (method === "saveArtworkIcon") asked.push(params);
-    if (method === "saveArtworkIcon" || method === "autoArtwork") c.w.__sra.receive({ id, result: method === "autoArtwork" ? structuredClone(found) : { images: [], iconPath: "/icons/12.png", icon: params.data } });
-  };
-  const kinds = ["grid", "icon"];
-  assert.equal((await c.autoArt(12, "Blue Destiny", null, kinds)).length, 0);
-  assert.deepEqual(asked, [{ appid: 12, data: "c2hydW5r" }]);
-  assert.deepEqual(icons, [[12, "/icons/12.png"]]);
-  assert.equal(c.saved.length, 1);  // the cover is still set
-  assert.equal(c.apps.get(12).icon_data, "c2hydW5r");
-
-  // "Get missing artwork" mends a game added before: its cover is already in Steam.
-  found = { images: [] };
-  c.artwork.noIcon.add(12);
-  assert.equal((await c.autoArt(12, "Blue Destiny", null, ["icon"], true)).length, 0);
-  assert.equal(icons.length, 2);
-
-  // SteamGridDB's own icon wins, and a PS3 game's comes from its own files.
-  found = { images: [], icon: "c2dkYg==", iconPath: "/icons/sgdb.png" };
-  await c.autoArt(12, "Blue Destiny", null, ["icon"]);
-  assert.deepEqual(icons.at(-1), [12, "/icons/sgdb.png"]);
-  found = { images: [] };
-  assert.deepEqual([...await c.autoArt(12, "Blue Destiny", null, ["icon"], false, true)], ["icon"]);
-  // No cover either: nothing to cut from.
-  c.w.appStore.GetCustomImageURLs = () => [];
-  assert.deepEqual([...await c.autoArt(12, "Blue Destiny", null, ["icon"])], ["icon"]);
-  assert.equal(asked.length, 2);
-});
-
 test("applying and clearing artwork replaces the app overview so Steam redraws immediately", async () => {
   const c = artClient({ small: [400, 200] });
   const notified = [];
