@@ -246,6 +246,62 @@ private extension Data {
     }
 }
 
+enum SafeXML {
+    private static let lock = NSLock()
+
+    /// Converts UTF-16 XML (LE/BE, with or without BOM) to UTF-8 and rewrites any UTF-16
+    /// declaration to UTF-8, because swift-corelibs-foundation's XMLParser (libxml2 on Linux
+    /// and Windows) crashes in _NSXMLParserStartElementNs on raw UTF-16 input.
+    static func normalizeToUTF8(_ bytes: Data) -> Data {
+        let encoding: String.Encoding?
+        let body: Data
+        if bytes.starts(with: [0xFF, 0xFE]) {
+            encoding = .utf16LittleEndian
+            body = Data(bytes.dropFirst(2))
+        } else if bytes.starts(with: [0xFE, 0xFF]) {
+            encoding = .utf16BigEndian
+            body = Data(bytes.dropFirst(2))
+        } else if bytes.count >= 4, bytes.count % 2 == 0 {
+            let b0 = bytes[bytes.startIndex]
+            let b1 = bytes[bytes.index(after: bytes.startIndex)]
+            if b0 == 0x3C && b1 == 0x00 {
+                encoding = .utf16LittleEndian
+                body = bytes
+            } else if b0 == 0x00 && b1 == 0x3C {
+                encoding = .utf16BigEndian
+                body = bytes
+            } else {
+                encoding = nil
+                body = bytes
+            }
+        } else {
+            encoding = nil
+            body = bytes
+        }
+        guard let encoding, var text = String(data: body, encoding: encoding) else { return bytes }
+        if text.hasPrefix("<?xml"), let end = text.range(of: "?>") {
+            let decl = String(text[..<end.upperBound])
+            let rewritten = decl.replacingOccurrences(
+                of: #"(encoding\s*=\s*["'])utf-16(?:le|be)?(["'])"#,
+                with: "$1utf-8$2",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            text.replaceSubrange(..<end.upperBound, with: rewritten)
+        }
+        return Data(text.utf8)
+    }
+
+    static func parse(_ bytes: Data, delegate: XMLParserDelegate) -> Bool {
+        let normalized = normalizeToUTF8(bytes)
+        return lock.withLock {
+            let parser = XMLParser(data: normalized)
+            parser.shouldResolveExternalEntities = false
+            parser.delegate = delegate
+            return parser.parse() && parser.parserError == nil
+        }
+    }
+}
+
 final class TrophyMetadata: NSObject, XMLParserDelegate {
     struct Entry {
         let id: Int, grade: String, hidden: Bool, group: String?
@@ -263,10 +319,7 @@ final class TrophyMetadata: NSObject, XMLParserDelegate {
     static func parse(_ bytes: Data) -> TrophyMetadata? {
         guard !containsDoctype(bytes) else { return nil }
         let document = TrophyMetadata()
-        let parser = XMLParser(data: bytes)
-        parser.shouldResolveExternalEntities = false
-        parser.delegate = document
-        guard parser.parse(), parser.parserError == nil, document.root, !document.entries.isEmpty else { return nil }
+        guard SafeXML.parse(bytes, delegate: document), document.root, !document.entries.isEmpty else { return nil }
         return document
     }
 

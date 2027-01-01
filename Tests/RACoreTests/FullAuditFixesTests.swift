@@ -262,11 +262,13 @@ struct FullAuditFixesTests {
     // MARK: - RPCS3: Nameless TROPCONF, UTF-16 SFM, YAML `#` Paths, Case-Insensitive Child
 
     @Test func rpcs3NamelessTropconfFallsThroughToTropSfmAndUtf16Parses() throws {
-        // UTF-16 TrophyMetadata parses cleanly; UTF-16 DOCTYPE is still rejected
+        // UTF-16 (BOM, LE, BE) TrophyMetadata parses cleanly; UTF-16 DOCTYPE is still rejected
         let xml = "<?xml version=\"1.0\" encoding=\"utf-16\"?><trophyconf><npcommid>NPWR01234_00</npcommid><trophy id=\"0\" ttype=\"B\" hidden=\"no\"><name>First</name><detail>Desc</detail></trophy></trophyconf>"
-        let utf16 = try #require(xml.data(using: .utf16))
-        let parsed = try #require(TrophyMetadata.parse(utf16))
-        #expect(parsed.entries.count == 1 && parsed.entries[0].name == "First")
+        for enc: String.Encoding in [.utf16, .utf16LittleEndian, .utf16BigEndian] {
+            let encoded = try #require(xml.data(using: enc))
+            let parsed = try #require(TrophyMetadata.parse(encoded))
+            #expect(parsed.entries.count == 1 && parsed.entries[0].name == "First")
+        }
 
         let hostile = "<?xml version=\"1.0\" encoding=\"utf-16\"?><!DOCTYPE x><trophyconf><trophy id=\"0\" ttype=\"B\" hidden=\"no\"><name>X</name></trophy></trophyconf>"
         #expect(TrophyMetadata.parse(try #require(hostile.data(using: .utf16))) == nil)

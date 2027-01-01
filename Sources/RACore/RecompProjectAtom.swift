@@ -9,10 +9,7 @@ extension RecompProject {
     static func parseReleasesAtom(_ data: Data, owner: String, name: String) -> [SavedUpdate]? {
         guard data.count <= responseLimit, !containsDTD(data) else { return nil }
         let parserDelegate = AtomParser()
-        let parser = XMLParser(data: data)
-        parser.shouldResolveExternalEntities = false
-        parser.delegate = parserDelegate
-        guard parser.parse(), parser.parserError == nil, parserDelegate.sawFeed else { return nil }
+        guard SafeXML.parse(data, delegate: parserDelegate), parserDelegate.sawFeed else { return nil }
 
         let canonical = canonicalFeedRepo(parserDelegate.feedLink) ?? (owner, name)
         let updates = parserDelegate.entries.compactMap { raw -> SavedUpdate? in
