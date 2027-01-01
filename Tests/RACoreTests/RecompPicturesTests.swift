@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 @testable import RACore
+#if os(Windows)
+import WinSDK
+#endif
 
 // MARK: - Synthetic image and binary builders
 
@@ -822,6 +825,15 @@ func xdvdfsReadsDefaultXexFromDiscImage(partitionOffset: UInt64) throws {
     // Matching via parent folder name ("Forza Horizon 2/disc1.iso") IS opened!
     let matchingISO = dir.appendingPathComponent("roms/Forza Horizon 2/disc1.iso")
     try writeXDVDFS(to: matchingISO, files: [("default.xex", xex)])
+    // Match the size from #29 without writing gigabytes of padding.
+    let disc = try FileHandle(forWritingTo: matchingISO)
+    #if os(Windows)
+    var returned: DWORD = 0
+    let sparse = DeviceIoControl(disc._handle, 0x000900C4 /* FSCTL_SET_SPARSE */, nil, 0, nil, 0, &returned, nil)
+    try #require(sparse)
+    #endif
+    try disc.truncate(atOffset: 0xA864_DE00)
+    try disc.close()
     let matched = await RecompPictures.find(reqOther, cache: nil, transport: ThrowingTransport(), ra: nil, rpcs3Trophies: nil)
     #expect(matched == [1: fakePNG(1), 2: fakePNG(2), 3: fakePNG(3)])
 }

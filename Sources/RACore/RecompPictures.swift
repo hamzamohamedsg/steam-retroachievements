@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 struct RecompPictures: Sendable {
     struct Entry: Sendable, Equatable { var id: Int; var title: String; var description: String; var native: Int? = nil }
@@ -365,16 +368,37 @@ struct RecompPictures: Sendable {
         return nil
     }
 
+    #if os(Windows)
+    // Even a type-only URL.resourceValues query in Swift 6.4.2 converts the size to
+    // a signed 32-bit value and traps on files between 2 and 4 GiB (#29).
+    private static let fileKeys: [URLResourceKey] = []
+
+    private static func fileType(_ url: URL) -> FileAttributeType? {
+        let path = url.path.replacingOccurrences(of: "/", with: #"\"#)
+        let name = path.dropFirst().hasPrefix(":") ? #"\\?\"# + path : path
+        let flags = name.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        guard flags != DWORD.max, flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) == 0 else { return nil }
+        return flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 ? .typeDirectory : .typeRegular
+    }
+    #else
+    private static let fileKeys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+
+    private static func fileType(_ url: URL) -> FileAttributeType? {
+        guard let values = try? url.resourceValues(forKeys: Set(fileKeys)), values.isSymbolicLink != true else { return nil }
+        if values.isDirectory == true { return .typeDirectory }
+        return values.isRegularFile == true ? .typeRegular : nil
+    }
+    #endif
+
     private static func walkFolder(_ root: URL, titleKeys: Set<String>, visited: inout Int, found: inout FolderFiles) {
         let fm = FileManager.default
-        let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
         var queue: [(url: URL, depth: Int)] = [(root, 0)]
         var head = 0
 
         while head < queue.count && visited < maxWalkVisited {
             let (dir, depth) = queue[head]
             head += 1
-            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: []) else {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: fileKeys, options: []) else {
                 continue
             }
             let sorted = items.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -383,14 +407,13 @@ struct RecompPictures: Sendable {
                 if visited > maxWalkVisited { break }
                 let name = item.lastPathComponent
                 if name.hasPrefix(".") { continue }
-                guard let vals = try? item.resourceValues(forKeys: Set(keys)),
-                      vals.isSymbolicLink != true else { continue }
+                guard let type = fileType(item) else { continue }
 
-                if vals.isDirectory == true {
+                if type == .typeDirectory {
                     if depth < maxWalkDepth {
                         queue.append((item, depth + 1))
                     }
-                } else if vals.isRegularFile == true {
+                } else if type == .typeRegular {
                     let lower = name.lowercased()
                     if lower == "achievements.toml" {
                         found.tomls.append(item)
@@ -572,7 +595,6 @@ struct RecompPictures: Sendable {
 
         let baseStd = baseDir.standardizedFileURL.resolvingSymlinksInPath().path
         let candidate = baseDir.appendingPathComponent(relPath).standardizedFileURL
-        guard (try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true else { return nil }
         let resolved = candidate.resolvingSymlinksInPath().path
         let prefix = baseStd.hasSuffix("/") ? baseStd : baseStd + "/"
         guard resolved.hasPrefix(prefix) else { return nil }
@@ -621,15 +643,13 @@ struct RecompPictures: Sendable {
 
     private static func findInRPCS3(_ request: Request, trophiesDir: URL) -> [Int: Data]? {
         let fm = FileManager.default
-        let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey]
-        guard let sets = try? fm.contentsOfDirectory(at: trophiesDir, includingPropertiesForKeys: keys, options: []) else {
+        guard let sets = try? fm.contentsOfDirectory(at: trophiesDir, includingPropertiesForKeys: fileKeys, options: []) else {
             return nil
         }
         for setDir in sets.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).prefix(2000) {
             let name = setDir.lastPathComponent
             if name.hasPrefix(".") { continue }
-            guard let vals = try? setDir.resourceValues(forKeys: Set(keys)),
-                  vals.isSymbolicLink != true, vals.isDirectory == true else { continue }
+            guard fileType(setDir) == .typeDirectory else { continue }
             guard let meta = ps3MetadataNames.lazy.compactMap({
                 readLimited(setDir.appendingPathComponent($0), limit: 2 << 20).flatMap(TrophyMetadata.parse)
             }).first else { continue }
@@ -1088,7 +1108,7 @@ struct RecompPictures: Sendable {
 
     private static func readLimited(_ url: URL, limit: Int) -> Data? {
         // Opening a named pipe would wait forever.
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+        guard fileType(url) == .typeRegular,
               let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size > 0, size <= UInt64(limit),
