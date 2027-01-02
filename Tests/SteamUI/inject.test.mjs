@@ -6,9 +6,9 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../../steam/inject.js", import.meta.url), "utf8");
 // Expose private functions inside this isolated copy, without adding a test API to the client.
-const script = source.replace(/\}\)\(\);\s*$/, "window.test = { load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, setArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, openRA, steamBrowser, ps3Changed, resetProvider, isLocal, isCommunity, providerGames, loadForOverlay, syncLocal, sessions, recompGames, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
+const script = source.replace(/\}\)\(\);\s*$/, "window.test = { storageChanged, couch, scanForCouch, withGames, syncStorage, storage, RemoveDialog, SettingsRouter, steamControls, load, applyPlaytime, playtimes, progress, syncPlaytimes, signedInChanged, steamUI, call, library, artwork, autoArt, applyArt, setArt, fitSavedLogos, firmwareIcons, sameLibRow, pages, overlay, dressIcons, hasTrophies, describe, trophyCSS, showCard, detail, toRows, seedOf, setViews, selectView, syncSets, openPage, subsetRow, bpmStuff, feedSteam, steamAchievements, seeded, setMounts, selectedView, ensureStrip, achAnchor, boardSets, setLeaderboards, stripSets, leaderboardsSection, bpmLeaderboards, lbCard, lbSummary, activitySection, ensureLeaderboards, openLeaderboards, stripSets, render, activity, bpmInfo, isRecompGame, isPS3Game, gameFile, gamesDialog, syncAllGames, openSettings, renameRecompGames, registerNav, achievementsSection, pollLocal, cssText, ACTIVITY_PARTS, unlocks, noteUnlocks, hookFriends, FriendRow, setActivity, ensureRecomp, gameLinks, bpmCommunity, gameInfo, linkBar, pressable, same, openRA, steamBrowser, ps3Changed, resetProvider, isLocal, isCommunity, providerGames, loadForOverlay, syncLocal, sessions, recompGames, setCurrent: (v) => { current = v; }, getCurrent: () => current };\n})();");
 
-function client(storage = new Map()) {
+function client(storage = new Map(), more = {}) {
   const apps = new Map(), details = new Map(), timers = new Set(), requests = [];
   const w = {
     appStore: { m_bIsInitialized: true, m_mapApps: apps, GetAppOverviewByAppID: (id) => apps.get(id) },
@@ -28,6 +28,7 @@ function client(storage = new Map()) {
       else queueMicrotask(() => reply(method === "ps3TrophyIcons" ? null : []));
     },
   };
+  Object.assign(w, more);
   w.window = w;
   runInNewContext(script, w, { filename: "inject.js" });
   return { w, apps, details, timers, requests, ...w.test };
@@ -2162,4 +2163,481 @@ test("inject.js contains no dangling references to removed provider globals", ()
   for (const removed of ["ps3Setup", "recompSetup", "sagaIcons"]) {
     assert.equal(new RegExp(`\\b${removed}\\b`).test(source), false, `Found dangling identifier: ${removed}`);
   }
+});
+
+test("Show in Installed lets installed shortcuts into Big Picture's Installed tab, and only there", () => {
+  const c = client(new Map([["sra-show-in-installed", "1"]]));
+  class Overview { constructor(appid, shortcut, installed) { Object.assign(this, { appid, shortcut, local_per_client_data: { installed } }); } BIsShortcut() { return this.shortcut; } }
+  const original = Overview.prototype.BIsShortcut;
+  for (const a of [new Overview(1, false, true), new Overview(2, true, true), new Overview(3, true, false)]) c.apps.set(a.appid, a);
+  // As Steam builds them (docs/steam-internals.md Q19).
+  const computed = (filter) => ({ derivation() { return [...c.apps.values()].filter(filter).filter((a) => !a.BIsShortcut()).map((a) => a.appid); }, trackAndCompute() { this.value = this.derivation(); } });
+  const all = computed(() => true), local = computed((a) => a.local_per_client_data.installed);
+  const derivations = [all.derivation, local.derivation];
+  c.w.collectionStore = { [Symbol("mobx administration")]: { values_: new Map([["allGamesCollection", all], ["localGamesCollection", local]]) } };
+  c.steamUI.mobxObservable = { box: (v) => ({ get: () => v, set: (n) => { v = n; } }) };
+  c.syncAllGames();
+  assert.deepEqual([...local.derivation()], [1, 2]);  // 3 is a RetroAchievements game without a ROM
+  assert.deepEqual([...all.derivation()], [1]);       // its own switch, which is off
+  assert.equal(c.apps.get(2).BIsShortcut(), true);    // everywhere else it stays a shortcut
+  assert.notEqual(local.derivation, derivations[1]);
+});
+
+test("Add game… adds a file or program by hand, keeps it through a scan, and lists it once it's in Steam", async () => {
+  const storage = new Map(), c = client(storage), { doc } = makeDoc();
+  c.artwork.on = false;
+  const added = { launch: {} }, sent = [];
+  const A = c.w.SteamClient.Apps;
+  A.AddShortcut = (name, bundle) => { added.bundle = bundle; return 901; };
+  A.SetShortcutName = (_, v) => { added.name = v; };
+  A.SetShortcutExe = (_, v) => { added.launch.exe = v; };
+  A.SetShortcutStartDir = (_, v) => { added.launch.startDir = v; };
+  A.SetShortcutLaunchOptions = (_, v) => { added.launch.launchOptions = v; };
+  c.w.collectionStore = { userCollections: [] };
+  const game = (p) => ({ path: p.path, title: "My Hack", folder: "/games", isProgram: false, consoleId: 3, consoleName: "SNES", cores: [], tracked: p.opener !== "program",
+    openers: [{ id: "retroarch", name: "RetroArch" }], opener: p.opener ?? "retroarch", programName: p.program && "Other", bundle: "/Chess.app",
+    shortcut: { name: "My Hack", exe: p.program ? `"${p.program}"` : '"/RetroArch"', launchOptions: `"${p.path}"`, startDir: '"/"', bundle: "/RetroArch.app" } });
+  c.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") { if (params.level === "error") console.error("SRA ERROR:", params.message); return; }
+    sent.push({ method, params });
+    const result = method === "scanGames" ? { folders: [], items: [{ id: "/games/hack.sfc", title: "hack", folder: "/games", status: "ready", statusText: "Ready", emulatorChoices: [] }] }
+      : method === "manualGame" ? params.path === "/gone" ? { error: "Can't find gone." } : game(params)
+      : method === "chooseRomFile" ? { path: "/apps/Other" } : method === "checkLaunch" ? { tracked: false } : [];
+    queueMicrotask(() => c.w.__sra.receive({ id, result }));
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 15));
+  const button = (text) => doc.body.querySelectorAll("button").find((b) => textOf(b) === text);
+  const input = (name) => doc.body.querySelector(`[aria-label=${name}]`);
+  const rows = () => doc.body.querySelectorAll(".sra-game").map((r) => r.game);
+
+  c.gamesDialog(doc, null, [{ id: 3, name: "SNES" }]);
+  await settle();
+  assert.equal(rows().length, 1);
+  button("Add game…").click();
+  const path = input("Game file or program");
+  assert.equal(button("Add to list").disabled, true);
+
+  path.value = "/gone"; path.dispatch("change");
+  await settle();
+  assert.match(textOf(doc.body), /Can't find gone\./);
+  assert.equal(button("Add to list").disabled, true);
+
+  path.value = "/games/hack.sfc"; path.dispatch("change");
+  await settle();
+  assert.equal(input("Name").value, "My Hack");
+  assert.match(textOf(doc.body), /Achievements show if RetroAchievements knows this game/);
+
+  // Another program to open it with, and launch options of the user's own.
+  const openWith = input("Open with");
+  openWith.value = "other"; openWith.dispatch("change");
+  await settle();
+  assert.equal(sent.filter((s) => s.method === "manualGame").at(-1).params.program, "/apps/Other");
+  assert.match(textOf(doc.body), /without achievements/);
+  input("Launch options").value = '--fast "/games/hack.sfc"'; input("Launch options").dispatch("change");
+  input("Name").value = "Best Hack"; input("Name").dispatch("input");
+  await settle();
+  button("Add to list").click();
+  // It takes the place of the row the scan found for the same file, also after another scan.
+  assert.deepEqual(rows().map((g) => g.title), ["Best Hack"]);
+
+  button("Change how it starts").click();
+  await settle();
+  // Typed paths get quotes, a whole command doesn't, and a wrapped line is still one command.
+  for (const [name, typed, want] of [["Start in", "/My Games/x", '"/My Games/x"'], ["Target", "/My Games/celeste", '"/My Games/celeste"'],
+    ["Target", "/usr/bin/flatpak run org.x", "/usr/bin/flatpak run org.x"], ["Launch options", "-a\n-b", "-a -b"]]) {
+    input(name).value = typed; input(name).dispatch("change");
+    assert.equal(input(name).value, want);
+  }
+  button("Cancel").click();
+  button("Change how it starts").click();
+  await settle();
+  assert.equal(input("Launch options").value, '--fast "/games/hack.sfc"');
+  button("Save").click();
+  assert.equal(rows().length, 1);
+
+  button("Add 1 game to Steam").click();
+  await settle();
+  assert.deepEqual(added, { bundle: "/RetroArch.app", name: "Best Hack", launch: { exe: '"/apps/Other"', startDir: '"/"', launchOptions: '--fast "/games/hack.sfc"' } });
+  assert.equal(storage.get("sra-manual-games"), "[901]");
+
+  // A later visit: the scan can't tell what it is, and it's still listed.
+  c.apps.set(901, { appid: 901, display_name: "Best Hack", app_type: 0 });
+  c.gamesDialog(doc, null, []);
+  await settle();
+  assert.ok(rows().some((g) => g.appid === 901 && g.title === "Best Hack"));
+});
+
+// Steam's own components, as far as the script looks at them: by their source text.
+const CONTROL_TEXT = {
+  Toggle: "(`ToggleField`,", Dropdown: "(`DropDownField`,", Text: "childrenContainerWidth:`fixed` element?.focus", Button: "accessibilityNameOrder: childrenLayout:",
+  Field: "transparentBackground: verticalAlignment: iconLocation: accessibilityId: explainerTitle:", Section: "DialogSettingsSection",
+  Confirm: "strMiddleButtonText: bAlertDialog: onGamepadCancel:", Frame: "titleClassName: aria-labelledby", Focusable: '"flow-children": focusWithinClassName: onActivate:',
+  showModal: "async function x(){bHideMainWindowForPopouts:!0}", Primary: "_DialogLayout Primary", Secondary: "_DialogLayout Secondary",
+};
+const pagesClient = (without) => {
+  const shown = [], controls = Object.fromEntries(Object.entries(CONTROL_TEXT).filter(([name]) => name !== without).map(([name, text]) =>
+    [name, Object.assign((el) => { if (name === "showModal") shown.push(el); }, { toString: () => text })]));
+  let state = [], at = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    useState: (v) => { const i = at++; if (!(i in state)) state[i] = v; return [state[i], (n) => { state[i] = n; }]; },
+    useMemo: () => false,
+    useEffect: (run) => { const i = at++; if (!(i in state)) { state[i] = true; run(); } },
+  };
+  const factory = { jsx: (type, props, key) => ({ type, props, key }), jsxs: (type, props, key) => ({ type, props, key }) };
+  const real = { ...factory }, changes = [], library = [{ nFolderIndex: 0, strFolderPath: "/Steam", nUsedSize: 10, nAppSize: 10, vecApps: [{ nAppID: 440 }] }];
+  const InstallFolder = { GetInstallFolders: async () => library };
+  const c = client(new Map(), { __sra_modules: [{ React, factory, ...controls }], installFolderStore: { OnInstallFolderChanges: (i) => changes.push(i) },
+    SteamClient: { Apps: {}, InstallFolder, GameSessions: { RegisterForAppLifetimeNotifications: () => null } }, collectionStore: { userCollections: [] } });
+  const app = (appid, shortcut) => c.apps.set(appid, { appid, app_type: shortcut ? 1073741824 : 1, display_name: `Game ${appid}`, sort_as: "", rt_last_time_played: 7 });
+  app(440, false); app(12, true); app(13, true);
+  c.steamUI.shortcut = async (appid) => ({ appid, name: `Game ${appid}`, exe: "/emu", launchOptions: `"/roms/${appid}"` });
+  const sent = [], answers = {};
+  c.w.__sra_send = (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === "log") return;
+    sent.push({ method, params });
+    const a = answers[method];
+    queueMicrotask(() => c.w.__sra.receive({ id, result: typeof a === "function" ? a(params) : a ?? [] }));
+  };
+  // Draws one of the script's components again and again, keeping its state.
+  const draw = (type, props) => { at = 0; return type(props); };
+  return { ...c, React, factory, real, controls, InstallFolder, changes, shown, sent, answers, draw, reset: () => { state = []; } };
+};
+const pause = () => new Promise((r) => setTimeout(r, 15));
+const elementText = (e) => e == null || e === false ? "" : Array.isArray(e) ? e.map(elementText).join(" ") : typeof e === "object" ? elementText(e.props?.children) : String(e);
+
+test("Steam's Storage page gets the games the app knows, and its own list back afterwards", async () => {
+  const c = pagesClient();
+  c.answers.gameStorage = [{ appid: 12, folder: 0, size: 500 }, { appid: 99, folder: 0, size: 9 }, { appid: 13, folder: 4, size: 9 }];
+  assert.equal((await c.w.SteamClient.InstallFolder.GetInstallFolders())[0].vecApps.length, 1);
+  await pause();
+  assert.deepEqual(c.changes, [0]);  // Steam is told to ask again
+  assert.deepEqual(c.sent.find((s) => s.method === "gameStorage").params.folders, [{ index: 0, path: "/Steam" }]);
+  const [folder] = await c.w.SteamClient.InstallFolder.GetInstallFolders();
+  // 99 isn't in Steam any more, and there is no library 4.
+  assert.deepEqual([...folder.vecApps].map((a) => a.nAppID), [440, 12]);
+  assert.equal(folder.vecApps[1].nUsedSize, 500);
+  assert.equal(folder.vecApps[1].rtLastPlayed, 7);
+  assert.equal(folder.nUsedSize, 510);
+  await pause();
+  assert.deepEqual(c.changes, [0]);  // the same answer isn't news
+
+  const hooked = c.InstallFolder.GetInstallFolders;
+  c.w.__sra.dispose();
+  assert.notEqual(c.InstallFolder.GetInstallFolders, hooked);
+  assert.equal((await c.InstallFolder.GetInstallFolders())[0].vecApps.length, 1);
+  assert.equal(c.factory.jsx, c.real.jsx);
+  assert.equal(c.factory.jsxs, c.real.jsxs);
+  assert.deepEqual(c.changes, [0, 0]);
+});
+
+test("Big Picture's settings get a RetroAchievements page; everything else is drawn as Steam asked", () => {
+  const c = pagesClient(), Steam = () => null;
+  const pages = ["/settings/system", "/settings/library", "/settings/storage"].map((route) => ({ route }));
+  c.steamUI.surface = () => ({ bpm: true, doc: {}, history: null });
+  const settings = c.factory.jsx(Steam, { pages }, "k");
+  assert.equal(settings.type, c.SettingsRouter);
+  assert.equal(settings.key, "k");
+  assert.equal(settings.props.type, Steam);
+  assert.deepEqual([...settings.props.props.pages].map((p) => p.route), ["/settings/system", "/settings/library", "/settings/retroachievements", "/settings/storage"]);
+  assert.equal(pages.length, 3);
+  for (const props of [{ pages: [{ route: "/other" }] }, { pages: [...pages, { route: "/settings/retroachievements" }] }, { pages: 4 }, { apps: [12] }, { rgApps: [12] }, {}, null]) assert.equal(c.factory.jsx(Steam, props).type, Steam);
+  c.steamUI.surface = () => ({ bpm: false, doc: {} });
+  assert.equal(c.factory.jsx(Steam, { pages }).type, Steam);
+});
+
+test("uninstalling and moving from Storage leave Steam's games to Steam", () => {
+  const c = pagesClient(), Steam = () => null;
+  const uninstall = (rgApps) => c.factory.jsx(Steam, { rgApps, bConfirmPassword: false, remoteClientID: "0" });
+  assert.equal(uninstall([440]).type, Steam);
+  assert.deepEqual([...uninstall([440]).props.rgApps], [440]);
+  const ours = uninstall([12, 13]);
+  assert.equal(ours.type, c.RemoveDialog);
+  assert.equal(ours.props.then, undefined);
+  const both = uninstall([440, 12]);
+  assert.deepEqual([...both.props.appids], [12]);
+  both.props.then();
+  assert.equal(c.shown[0].type, Steam);  // and then Steam asks about its own
+  assert.deepEqual([...c.shown[0].props.rgApps], [440]);
+
+  const move = (apps) => c.factory.jsx(Steam, { apps, toFolder: 1 });
+  assert.deepEqual([...move([440, 12]).props.apps], [440]);
+  assert.equal(move([12]).type, c.controls.Confirm);
+  assert.equal(move([440]).props.apps.length, 1);
+});
+
+test("Remove asks first: the shortcut only, or exactly the files it shows", async () => {
+  const c = pagesClient(), removed = [];
+  c.w.SteamClient.Apps.RemoveShortcut = (id) => { removed.push(id); c.apps.delete(id); };
+  const files = [{ path: "/roms/a.bin", size: 2048, isFolder: false }, { path: "/roms/a.cue", size: 0, isFolder: false }];
+  c.answers.gameFiles = ({ appid }) => appid === 12 ? { files, trash: "Trash" } : { files: [{ path: "/roms/b", size: 5, isFolder: true }], trash: "Trash", kept: "This game is a folder." };
+  const props = { appids: [12, 13] };
+  assert.equal(c.draw(c.RemoveDialog, props).props.bMiddleDisabled, true);  // not before the files are known
+  await pause();
+  let dialog = c.draw(c.RemoveDialog, props);
+  const text = elementText(dialog);
+  for (const part of ["/roms/a.bin", "/roms/a.cue", "2 KB", "This game is a folder."]) assert.ok(text.includes(part), part);
+  assert.ok(!text.includes("/roms/b"));
+  assert.equal(c.sent.some((s) => s.method === "deleteGameFiles"), false);
+
+  c.answers.deleteGameFiles = { noTrash: false };
+  dialog.props.onMiddleButton();
+  await pause();
+  const deletes = c.sent.filter((s) => s.method === "deleteGameFiles");
+  assert.equal(deletes.length, 1);
+  assert.deepEqual([deletes[0].params.appid, deletes[0].params.paths, deletes[0].params.forever], [12, ["/roms/a.bin", "/roms/a.cue"], false]);
+  assert.deepEqual(removed, [12]);  // the one whose files stay isn't touched
+
+  c.reset();
+  c.draw(c.RemoveDialog, { appids: [13] });
+  await pause();
+  dialog = c.draw(c.RemoveDialog, { appids: [13] });
+  assert.equal(dialog.props.bMiddleDisabled, true);
+  dialog.props.onOK();
+  await pause();
+  assert.deepEqual(removed, [12, 13]);
+  assert.equal(c.sent.filter((s) => s.method === "deleteGameFiles").length, 1);
+});
+
+test("files that can't go to the Trash are only deleted for good after a second yes", async () => {
+  const c = pagesClient(), removed = [];
+  c.w.SteamClient.Apps.RemoveShortcut = (id) => { removed.push(id); c.apps.delete(id); };
+  c.answers.gameFiles = { files: [{ path: "/sd/a.iso", size: 5, isFolder: false }], trash: "Trash" };
+  c.answers.deleteGameFiles = ({ forever }) => forever ? { noTrash: false } : { error: "a.iso couldn't go to the Trash.", noTrash: true };
+  const start = async () => {
+    c.reset();
+    c.draw(c.RemoveDialog, { appids: [12] });
+    await pause();
+    c.draw(c.RemoveDialog, { appids: [12] }).props.onMiddleButton();
+    await pause();
+    return c.shown.at(-1).props;
+  };
+  (await start()).onCancel();
+  await pause();
+  assert.deepEqual(c.sent.filter((s) => s.method === "deleteGameFiles").map((s) => s.params.forever), [false]);
+  assert.deepEqual(removed, []);  // it stays in Steam too, and a message says why
+  assert.match(c.shown.at(-1).props.strDescription, /couldn't go to the Trash/);
+
+  (await start()).onOK();
+  await pause();
+  assert.deepEqual(c.sent.filter((s) => s.method === "deleteGameFiles").map((s) => s.params.forever), [false, false, true]);
+  assert.deepEqual(removed, [12]);
+});
+
+test("deleting for good never takes a file that wasn't shown, and every file is shown", async () => {
+  const c = pagesClient(), removed = [], all = Array.from({ length: 12 }, (_, i) => ({ path: `/sd/track ${i}.bin`, size: 1, isFolder: false }));
+  c.w.SteamClient.Apps.RemoveShortcut = (id) => { removed.push(id); c.apps.delete(id); };
+  let files = all;
+  c.answers.gameFiles = () => ({ files, trash: "Trash" });
+  c.answers.deleteGameFiles = ({ forever }) => forever ? { noTrash: false } : { error: "track 1.bin couldn't go to the Trash.", noTrash: true };
+  const start = async () => {
+    files = all;
+    c.reset();
+    c.draw(c.RemoveDialog, { appids: [12] });
+    await pause();
+    const dialog = c.draw(c.RemoveDialog, { appids: [12] }), shown = JSON.stringify(dialog);
+    for (const f of all) assert.ok(shown.includes(f.path), f.path);
+    dialog.props.onMiddleButton();
+    await pause();
+    return c.shown.at(-1).props;
+  };
+  const forGood = () => c.sent.filter((s) => s.method === "deleteGameFiles" && s.params.forever);
+  const other = await start();
+  files = [{ path: "/sd/unrelated.iso", size: 1, isFolder: false }];
+  other.onOK();
+  await pause();
+  assert.equal(forGood().length, 0);
+  assert.deepEqual(removed, []);
+
+  const rest = await start();
+  files = all.slice(1);  // the first one did reach the Trash
+  rest.onOK();
+  await pause();
+  assert.deepEqual(forGood()[0].params.paths, files.map((f) => f.path));
+  assert.deepEqual(removed, [12]);
+});
+
+test("a game added in Big Picture and removed again can be added again", async () => {
+  const c = pagesClient();
+  c.answers.scanGames = { items: [], folders: [] };
+  c.couch.added.push({ appid: 12, name: "Game 12", exe: "/emu", launchOptions: "" }, { appid: 50, name: "New", exe: "/emu", launchOptions: "" });
+  await c.scanForCouch();
+  c.apps.delete(12);
+  await c.scanForCouch();
+  const scans = c.sent.filter((s) => s.method === "scanGames").map((s) => s.params.shortcuts.map((x) => x.appid).sort((a, b) => a - b));
+  assert.deepEqual(scans, [[12, 13, 50], [13, 50]]);  // 50: Steam hasn't listed it yet
+});
+
+test("a change while Storage is being read is read again, not lost", async () => {
+  const c = pagesClient();
+  let size = 500;
+  c.answers.gameStorage = () => [{ appid: 12, folder: 0, size }];
+  await c.InstallFolder.GetInstallFolders();
+  c.storageChanged();                      // while the first answer is on its way
+  size = 0;
+  await pause();
+  await c.InstallFolder.GetInstallFolders();
+  await pause();
+  assert.equal(c.sent.filter((s) => s.method === "gameStorage").length, 2);
+});
+
+test("in Game Mode, where the Trash can't be emptied, deleting asks which of the two it should be", async () => {
+  const c = pagesClient(), removed = [];
+  c.w.__sra_modules.push({ config: function G(t) { return console.assert(!t, `SteamUIConfig expected but does not exist`), { IN_GAMESCOPE: true }; } });
+  c.React.useMemo = (make) => make();
+  c.w.SteamClient.Apps.RemoveShortcut = (id) => { removed.push(id); c.apps.delete(id); };
+  c.answers.gameFiles = { files: [{ path: "/sd/a.iso", size: 5, isFolder: false }], trash: "Trash" };
+  c.answers.deleteGameFiles = { noTrash: false };
+  const deletes = () => c.sent.filter((s) => s.method === "deleteGameFiles").map((s) => s.params.forever);
+  const choose = async (button, appid) => {
+    c.reset();
+    c.draw(c.RemoveDialog, { appids: [appid] });
+    await pause();
+    c.draw(c.RemoveDialog, { appids: [appid] }).props.onMiddleButton();
+    c.shown.at(-1).props[button]();
+    await pause();
+  };
+  await choose("onCancel", 12);
+  assert.deepEqual([deletes(), removed], [[], []]);
+  await choose("onOK", 12);
+  assert.deepEqual([deletes(), removed], [[false], [12]]);
+  await choose("onMiddleButton", 13);
+  assert.deepEqual([deletes(), removed], [[false, true], [12, 13]]);
+});
+
+test("an open settings page is left when the app restarts: it belongs to the old script", () => {
+  for (const [pathname, left] of [["/settings/retroachievements", ["/library/home"]], ["/library/app/12", []]]) {
+    const c = pagesClient(), went = [];
+    c.w.SteamUIStore.Navigate = (path) => went.push(path);
+    c.steamUI.surface = () => ({ bpm: true, doc: null, history: { location: { pathname } } });
+    c.steamUI.doc = () => null;
+    c.w.__sra.dispose();
+    assert.deepEqual(went, left);
+  }
+});
+
+test("without one of Steam's controls there are no pages, and nothing of Steam's is touched", () => {
+  const c = pagesClient("Dropdown");
+  assert.equal(c.steamControls(), null);
+  assert.equal(c.factory.jsx, c.real.jsx);
+  assert.equal(c.InstallFolder.GetInstallFolders.sraOriginal, undefined);
+});
+
+// Steam's feed for one app: a MobX object whose days are a computed.
+const friendsClient = (dayTimes, more = false) => {
+  const c = pagesClient(), me = { GetAccountID: () => 1 };
+  const makeFeed = () => {
+    const days = dayTimes.map((t) => ({ events: [{ rtEventTime: t, theirs: true }], GetLatestEventTime: () => t, BHasEvents: () => true }));
+    const computed = { derivation: () => days, trackAndCompute() { this.value = this.derivation(); } }, admin = Symbol("mobx administration");
+    return { [admin]: { values_: new Map([["appActivityByDay", computed]]) }, computed, days, m_bNoMoreHistoryAvailable: !more };
+  };
+  const feeds = { 0: makeFeed(), 440: makeFeed() };
+  const store = { GetAppActivity: (appid) => feeds[appid] };
+  return { c, me, feeds, store, makeFeed };
+};
+test("what the user unlocks is added to the Friends tab's days, and never to Steam's own feed", async () => {
+  const now = Math.floor(Date.now() / 1000), noon = (ago) => { const d = new Date(now * 1000 - ago * 86400000); d.setHours(12, 0, 0, 0); return d.getTime() / 1000; };
+  const { c, me, feeds, store, makeFeed } = friendsClient([noon(1), noon(5)], true);
+  c.w.friendStore = { currentUserSteamID: me };
+  c.w.appActivityStore = store;
+  c.steamUI.observable = () => ({ box: (v) => ({ get: () => v, set: (n) => { v = n; } }) });
+  c.hookFriends();
+  const redraw = () => { for (const run of [...c.timers]) { c.timers.delete(run); run(); } };
+  const row = (id, at) => ({ id, title: `T${id}`, description: "D", points: 5, badgeURL: `/${id}.png`, unlocked: !!at, unlockedAt: at || undefined, rarity: 4 });
+  const game = { state: "matched", achievements: [row(1, noon(1) + 60), row(2, noon(1) + 120), row(3, noon(3)), row(4, noon(30)), row(5, 0)] };
+  c.noteUnlocks(12, game);
+  redraw();
+  const read = (feed = store.GetAppActivity(0)) => feed.computed.derivation();
+  assert.equal(read().map((d) => d.events.map((e) => e.theirs ? "Steam" : e.achievements.map((a) => a.strID).join("+")).join()).join(" | "), "2+1,Steam | 3 | Steam",
+    "a day of both, a day of ours, and nothing from before what Steam has loaded");
+  assert.equal(feeds[0].days[0].events.length, 1, "Steam saves its own days: they stay as they are");
+  assert.equal(store.GetAppActivity(440).computed.derivation(), feeds[440].days, "a game's own feed isn't touched");
+  feeds[0].m_bNoMoreHistoryAvailable = true;
+  assert.equal(read().at(-1).events[0].achievements[0].strID, "4");
+
+  // Steam makes a new feed when a lot has happened.
+  feeds[0] = makeFeed();
+  assert.equal(read().length, 3);
+
+  // A sync knows less than the game's page: no pictures of a local game, no subsets.
+  c.noteUnlocks(12, { state: "matched", provider: "rpcs3", achievements: [{ ...row(1, noon(1) + 60), badgeURL: "" }] }, true);
+  assert.equal(c.unlocks.get(12).size, 4);
+  assert.equal(c.unlocks.get(12).get("1").strImage, "/1.png");
+
+  // Hidden or removed in Steam: gone at once, without a sync.
+  let hidden = true;
+  c.w.collectionStore.BIsHidden = (id) => hidden && id === 12;
+  assert.ok(read().every((d) => d.events.every((e) => e.theirs)));
+  hidden = false;
+  const app = c.apps.get(12);
+  c.apps.delete(12);
+  assert.ok(read().every((d) => d.events.every((e) => e.theirs)));
+  c.apps.set(12, app);
+  assert.equal(read().length, 3);
+
+  c.noteUnlocks(12, { state: "matched", achievements: [row(6, noon(400))] }, true);
+  assert.equal(c.unlocks.get(12).size, 4, "older than a year");
+
+  c.setActivity("friends", false);
+  redraw();
+  assert.ok(read().every((d) => d.events.every((e) => e.theirs)));
+  c.setActivity("friends", true);
+  redraw();
+  const last = feeds[0].computed;
+  assert.equal(last.derivation().length, 3);
+  c.w.__sra.dispose();
+  assert.equal(last.derivation(), feeds[0].days);
+  assert.equal(store.GetAppActivity.sraOriginal, undefined);
+});
+test("the Friends tab gets ours when it's already open, and a feed Steam changed doesn't get in the way of closing", () => {
+  const { c, me, feeds, store } = friendsClient([1]);
+  c.w.friendStore = { currentUserSteamID: me };
+  c.w.appActivityStore = Object.assign(store, { m_mapAppActivity: new Map([[0, feeds[0]]]) });
+  c.steamUI.observable = () => ({ box: (v) => ({ get: () => v, set: (n) => { v = n; } }) });
+  c.hookFriends();
+  assert.ok(feeds[0].computed.derivation.sraOriginal);
+  feeds[0] = {};
+  store.GetAppActivity(0);
+  c.w.__sra_send = () => {};
+  const waiting = assert.rejects(c.call("settings"), /Disconnected/);
+  c.w.__sra.dispose();
+  assert.equal(store.GetAppActivity.sraOriginal, undefined);
+  return waiting;
+});
+test("signing out takes the account's unlocks out of the Friends tab, and a game's pictures are asked for again", async () => {
+  const c = pagesClient(), row = { id: 1, title: "T", description: "", points: 5, badgeURL: "/1.png", unlocked: true, unlockedAt: Math.floor(Date.now() / 1000) - 60 };
+  c.noteUnlocks(12, { state: "matched", achievements: [row] });
+  c.noteUnlocks(13, { state: "matched", provider: "rpcs3", achievements: [{ ...row, id: undefined, localID: "rpcs3:1" }] });
+  c.progress.set(13, { local: true });
+  c.signedInChanged();
+  assert.deepEqual([...c.unlocks.keys()], [13]);
+  const Row = { type: () => null }, event = () => ({ sra: 12, appid: 0, achievements: [] });
+  c.reset();
+  c.draw(c.FriendRow, { type: Row, props: { event: event() } });
+  await pause();
+  c.reset();
+  c.draw(c.FriendRow, { type: Row, props: { event: event() } });
+  await pause();
+  assert.equal(c.sent.filter((m) => m.method === "getPanel").length, 2, "the first answer had nothing");
+});
+test("Steam's own row draws the event, with the game put back in", () => {
+  const { c } = friendsClient([]), opened = [];
+  c.w.SteamUIStore.Navigate = (path) => opened.push(path);
+  c.steamAchievements.set(12, {});
+  c.React.cloneElement = (e, props) => ({ ...e, props: { ...e.props, ...props } });
+  const Tiles = { type: ({ event }) => ({ type: "grid", props: { children: [{ type: "tile", props: { appid: event.appid } }, { type: "more", props: { nRemaining: 3, onActivate: () => opened.push("web") } }] } }) };
+  const Row = { type: ({ event }) => ({ type: "row", props: { children: [{ type: "head", props: { event, children: [" earned achievements in ", { type: "name", props: { appid: event.appid } }] } },
+    { type: Tiles, props: { event, maxshown: 7 } }] } }) };
+  const event = { sra: 12, appid: 0, achievements: [] }, made = c.factory.jsx(Row, { event, rollup: true }, "k");
+  assert.equal(made.type, c.FriendRow);
+  assert.equal(c.factory.jsx("menu", { event, rollup: true, bInAppDetails: false }).type, "menu", "its context menu stays Steam's");
+  assert.equal(c.factory.jsx(Row, { event: { appid: 440 }, rollup: true }).type, Row, "and so do everyone else's rows");
+  const row = c.draw(made.type, made.props), [head, tiles] = row.props.children;
+  assert.equal(elementText(head).trim().replace(/ +/g, " "), "earned achievements in Game 12");
+  const grid = tiles.type(tiles.props);
+  assert.equal(grid.props.children[0].props.appid, 12);
+  grid.props.children[1].props.onActivate();
+  assert.deepEqual(opened, ["/library/app/12/achievements/my/individual"]);
 });

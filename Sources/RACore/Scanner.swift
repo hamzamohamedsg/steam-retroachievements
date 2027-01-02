@@ -135,6 +135,16 @@ public struct Installed: Sendable {
         return dirs
     }
 
+    /// Every installed core as a full path, by name. A core in two folders counts once: the first folder is the one RetroArch uses.
+    var cores: [String] {
+        let suffix = "_libretro.\(Self.coreExtension)"
+        var seen = Set<String>()
+        return coresDirectories.flatMap { dir in
+            ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+                .filter { $0.hasSuffix(suffix) && seen.insert($0).inserted }.map { dir.appendingPathComponent($0).path }
+        }.sorted { ($0 as NSString).lastPathComponent < ($1 as NSString).lastPathComponent }
+    }
+
     /// The first installed core RetroArch has for a console, as a full path.
     func core(for console: Console) -> String? {
         console.cores.lazy.flatMap { core in coresDirectories.map { $0.appendingPathComponent("\(core)_libretro.\(Self.coreExtension)").path } }
@@ -244,7 +254,6 @@ public struct Scanner: Sendable {
     public static func shortcut(for item: ScanItem, installed: Installed, wrapInArch: Bool = Scanner.wrapsInArch) -> ShortcutSpec {
         let emulator = item.emulator ?? .retroarch
         let launcher = installed.emulators[emulator] ?? Launcher(exe: "")
-        let exe = launcher.exe
         // Windows drive/UNC paths may contain forward slashes from Foundation URLs.
         // Avoid changing POSIX-style paths used elsewhere or in test fixtures.
         #if os(Windows)
@@ -254,18 +263,23 @@ public struct Scanner: Sendable {
         let rom = item.romPath
         let core = item.coreFile
         #endif
-        let args = emulator.launchOptions(rom: rom, coreFile: core)
+        return shortcut(name: item.title, launcher: launcher, args: emulator.launchOptions(rom: rom, coreFile: core), wrapInArch: wrapInArch)
+    }
+
+    /// A shortcut that starts `launcher` with `args`.
+    static func shortcut(name: String, launcher: Launcher, args: String, wrapInArch: Bool = Scanner.wrapsInArch) -> ShortcutSpec {
+        let exe = launcher.exe
         let sep = exe.lastIndex { $0 == "/" || $0 == "\\" }
         let dir = sep.map { String(exe[...$0]) } ?? ""
         guard wrapInArch else {
-            return ShortcutSpec(name: item.title, exe: "\"\(exe)\"", launchOptions: launcher.args.isEmpty ? args : "\(launcher.args) \(args)",
+            return ShortcutSpec(name: name, exe: "\"\(exe)\"", launchOptions: launcher.args.isEmpty ? args : "\(launcher.args) \(args)",
                                 startDir: "\"\(dir)\"", bundle: exe)
         }
         let bundle = exe.range(of: ".app/").map { String(exe[..<$0.lowerBound]) + ".app" } ?? exe
         // arch is SIP-protected and strips DYLD_INSERT_LIBRARIES, which carries Steam's overlay; `-e` puts it back for the emulator.
         // Not with /usr/bin/env: where SIP is off, it gets Steam's own library, which it can't load, and the game never starts.
         let overlay = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/gameoverlayrenderer.dylib").path
-        return ShortcutSpec(name: item.title, exe: "\"/usr/bin/arch\"", launchOptions: "-arm64 -x86_64 -e DYLD_INSERT_LIBRARIES=\"\(overlay)\" \"\(exe)\" " + args, startDir: "\"\(dir)\"", bundle: bundle)
+        return ShortcutSpec(name: name, exe: "\"/usr/bin/arch\"", launchOptions: "-arm64 -x86_64 -e DYLD_INSERT_LIBRARIES=\"\(overlay)\" \"\(exe)\" " + args, startDir: "\"\(dir)\"", bundle: bundle)
     }
 
     /// `~/ROMs`, or EmuDeck's ROM folder when only that exists (it uses the same per-console folder names): its `romsPath`
@@ -292,6 +306,12 @@ public struct Scanner: Sendable {
     private func item(_ path: String, _ title: String, _ console: Int, _ e: Emulator, _ core: String?, _ existing: Set<String>) -> ScanItem {
         ScanItem(romPath: path, title: title, consoleId: console, emulator: e, coreFile: core,
                  status: existing.contains(MatchStore.key(path)) ? .alreadyInSteam : .ready)
+    }
+
+    /// The console of one file picked by hand: what its folder or the one above is named after, else what the file itself says.
+    func console(forFile url: URL) -> Int? {
+        folderConsole(for: url, root: url.deletingLastPathComponent().deletingLastPathComponent())
+            ?? console(for: url.resolvingSymlinksInPath().path, overrides: [:])
     }
 
     private func folderConsole(for url: URL, root: URL) -> Int? {
@@ -439,6 +459,11 @@ public struct Scanner: Sendable {
             }
             return line.isEmpty ? nil : line
         }
+    }
+
+    /// The tracks a .cue or .gdi names.
+    static func sheetEntries(_ url: URL) -> [String]? {
+        readSmallText(url).flatMap(url.pathExtension.lowercased() == "gdi" ? parseGDI : parseCue)
     }
 
     /// Extracts referenced filenames from `FILE "..." ...` lines; returns nil when the sheet has no valid `FILE` directives.

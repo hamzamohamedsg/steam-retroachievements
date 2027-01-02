@@ -166,7 +166,8 @@ public final class BridgeHandler: BridgeHandling {
     struct PlaytimeParams: Decodable { var shortcuts: [ShortcutInfo] }
     /// Steam's own units: whole minutes, and a Unix time. `unlocked`/`total`: the main set, for Steam's library tiles.
     /// `failed`: RA couldn't answer for it this time, so Steam keeps what it shows; absent otherwise.
-    struct Playtime: Encodable { var appid: UInt32; var minutes = 0, lastPlayed = 0, twoWeeks = 0, unlocked = 0, total = 0; var failed: Bool? }
+    /// `recent`: what was unlocked in the last year, for the Friends tab in Big Picture.
+    struct Playtime: Encodable { var appid: UInt32; var minutes = 0, lastPlayed = 0, twoWeeks = 0, unlocked = 0, total = 0; var failed: Bool?; var recent: [PanelPayload.Row]? }
     /// `since`: when the game started, a Unix time.
     struct UnlocksParams: Decodable { var since: Double }
     struct Unlock: Encodable { var id: Int; var title, description, image: String; var date: Int }
@@ -340,6 +341,19 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(SignInResult(error: await actions.installUpdate()))
         case "scanGames":
             return try encode(await scan(try d.decode(ScanParams.self, from: params)))
+        case "manualGame":
+            return try encode(manualGame(try d.decode(ManualGameParams.self, from: params)))
+        case "browse":
+            return try encode(browse(try d.decode(BrowseParams.self, from: params)))
+        case "gameStorage":
+            return try encode(gameStorage(try d.decode(StorageParams.self, from: params)))
+        case "gameFiles":
+            return try encode(gameFiles(try d.decode(GameFilesParams.self, from: params)))
+        case "deleteGameFiles":
+            return try encode(deleteGameFiles(try d.decode(GameFilesParams.self, from: params)))
+        case "checkLaunch":
+            let p = try d.decode(CheckLaunchParams.self, from: params)
+            return try encode(CheckLaunchResult(tracked: tracksAchievements(exe: p.exe, launchOptions: p.launchOptions)))
         case "chooseFolder":
             return try encode(PathResult(path: await actions.chooseFolder()))
         case "chooseRomFile":
@@ -507,19 +521,19 @@ public final class BridgeHandler: BridgeHandling {
         return (try? data.write(to: file, options: .atomic)) == nil ? nil : file.path
     }
 
-    private static func isFolder(_ path: String) -> Bool {
+    static func isFolder(_ path: String) -> Bool {
         var dir: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
     }
 
-    private static func folderPath(_ path: String) -> String {
+    static func folderPath(_ path: String) -> String {
         guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath).path
     }
     private var defaultFolder: String { Scanner.defaultFolder(home: URL(fileURLWithPath: home)).path }
-    private static func resolvePath(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+    static func resolvePath(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
 
-    private func romFolders(_ override: [String]? = nil) -> [FolderRow] {
+    func romFolders(_ override: [String]? = nil) -> [FolderRow] {
         let saved = savedFolders()
         let paths = (override ?? (saved.isEmpty ? [defaultFolder] : saved)).map(Self.folderPath)
         return paths.map { FolderRow(path: $0, missing: !Self.isFolder($0)) }
@@ -576,7 +590,7 @@ public final class BridgeHandler: BridgeHandling {
     }
 
     /// Applies chosen overrides (if still on disk) over detected emulators over launchers learned from Steam shortcuts.
-    private func resolvedInstalled(shortcuts: [ShortcutLine] = []) -> (installed: Installed, chosen: Set<Emulator>) {
+    func resolvedInstalled(shortcuts: [ShortcutLine] = []) -> (installed: Installed, chosen: Set<Emulator>) {
         var inst = installed()
         if !shortcuts.isEmpty {
             inst = EmulatorFinder.learn(from: shortcuts.map { ($0.exe, $0.launchOptions) }, into: inst)
@@ -744,6 +758,9 @@ public final class BridgeHandler: BridgeHandling {
             guard let progress = fetched else { out.append(failed); continue }
             let unlocked = progress.achievements.count { $0.dateEarned != nil || $0.dateEarnedHardcore != nil }
             var row = Playtime(appid: shortcut.appid, unlocked: unlocked, total: progress.achievements.count)
+            if progress.achievements.contains(where: { PanelPayload.isRecent($0.dateEarnedHardcore ?? $0.dateEarned) }) {
+                row.recent = PanelBuilder.matched(progress, verification: .verified, emulatorName: "", stale: false, savedAt: nil).recentUnlocks
+            }
             if let played, let seconds = progress.userTotalPlaytime {
                 totals[gameId] = (seconds, played)
                 historyRows.append((out.count, gameId))

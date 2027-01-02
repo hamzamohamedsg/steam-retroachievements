@@ -112,7 +112,7 @@ struct DevToolsSocketTests {
         #expect(errors == [])
         let found = try await steam.evaluate("""
             !!window.webpackChunksteamui || [(v) => typeof v.m_mapMyAchievements?.has === "function", (v) => typeof v.Achievements?.buttonVisible === "function",
-              (v) => typeof v.getQueryCache === "function", (v) => v.box && v.map && v.array]
+              (v) => typeof v.getQueryCache === "function", (v) => v.box && v.map && v.array, (v) => v.jsx && v.jsxs, (v) => v.createElement && v.useState]
               .every((test) => window.__sra_modules.some((m) => Object.values(m).some((v) => { try { return !!test(v); } catch (_) { return false; } })))
             """)
         #expect(found as? Bool == true)

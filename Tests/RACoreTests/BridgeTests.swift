@@ -66,7 +66,7 @@ struct EchoHandler: BridgeHandling {
     let unplayed = ShortcutInfo(appid: 2, name: "Zelda", exe: raExe, launchOptions: "-L \"/c/fceumm_libretro.dylib\" \"/r/nes/Zelda.nes\"")
     let params = try JSONEncoder().encode(["shortcuts": [smb(), unplayed]])
     let rows = { () async throws -> [[String: Int]]? in
-        try JSONSerialization.jsonObject(with: try await handler.handle(method: "playtimes", params: params)) as? [[String: Int]]
+        (try JSONSerialization.jsonObject(with: try await handler.handle(method: "playtimes", params: params)) as? [[String: Any]])?.map { $0.compactMapValues { $0 as? Int } }
     }
     // A first sync has no earlier total to compare with, so none of it counts as the last two weeks.
     #expect(try await rows() == [["appid": 1, "minutes": 62, "lastPlayed": Int(played.timeIntervalSince1970), "twoWeeks": 0, "unlocked": 2, "total": 3],
@@ -76,6 +76,24 @@ struct EchoHandler: BridgeHandling {
     let before = progressCalls()
     _ = try await rows()
     #expect(progressCalls() == before)
+}
+
+@Test func playtimesCarryTheLastYearsUnlocks() async throws {
+    let data = tempDir(), day: TimeInterval = 86_400
+    let lastWeek = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 7 * day).rounded(.down))
+    let progressJSON = try RADate.encoder.encode(progress([ach(1, order: 1, earned: lastWeek), ach(2, order: 2, earned: Date().addingTimeInterval(-500 * day)), ach(3, order: 3)]))
+    let transport = FakeTransport { url in
+        url.path.hasSuffix("RecentlyPlayedGames.php") ? (Data("[]".utf8), 200) : url.path.hasSuffix("UserProgress.php") ? (progressJSON, 200) : (Data(), 500)
+    }
+    let services = Services(credentials: creds, dataDirectory: data, transport: transport)
+    DiskCache(directory: data.appendingPathComponent("cache")).put("gamelist-7", [smbEntry])
+    let handler = BridgeHandler(services: { services }, actions: BridgeActions(), push: { _ in })
+    let answer = try await handler.handle(method: "playtimes", params: JSONEncoder().encode(["shortcuts": [smb()]]))
+    let row = try #require((JSONSerialization.jsonObject(with: answer) as? [[String: Any]])?.first)
+    #expect(row["unlocked"] as? Int == 2)
+    let recent = try #require(row["recent"] as? [[String: Any]])
+    #expect(recent.map { $0["id"] as? Int } == [1])
+    #expect(recent.first?["unlockedAt"] as? Int == Int(lastWeek.timeIntervalSince1970))
 }
 
 @Test func playtimesFailWithoutZeroing() async throws {

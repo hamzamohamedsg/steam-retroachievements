@@ -4,7 +4,7 @@ extension BridgeHandler {
     struct RecompOptions: Encodable { var path: String?; var custom: Bool? }
     struct RecompSelection: Decodable { var directory: String? }
     struct LocalPoll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
-    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: PanelProvider; var minutes, lastPlayed: Int?; var trophies: Bool? = nil }
+    struct LocalProgress: Encodable { var appid: UInt32; var unlocked, total: Int; var provider: PanelProvider; var minutes, lastPlayed: Int?; var trophies: Bool? = nil; var recent: [PanelPayload.Row]? = nil }
     struct RecompNameRow: Encodable, Equatable { var appid: UInt32; var gameName, recompName, cleanName: String }
 
     private struct RecompSettings: Codable { var directory: String? }
@@ -275,7 +275,7 @@ extension BridgeHandler {
                 }
                 let panel = provider.panel(provider.snapshot(), artwork: false)
                 guard panel.state != .error else { continue }
-                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: .rpcs3))
+                counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: .rpcs3, recent: panel.recentUnlocks))
             } else if let provider = recompProvider(shortcut) {
                 await provider.settled()
                 let panel = provider.panel(provider.snapshot(), artwork: false)
@@ -283,7 +283,7 @@ extension BridgeHandler {
                 let played = await RecompProject.played(dataDirectory: provider.dataDirectory, gameID: provider.gameID)
                 counts.append(LocalProgress(appid: shortcut.appid, unlocked: panel.achievements.filter(\.unlocked).count, total: panel.achievements.count, provider: .recomp,
                                             minutes: played.minutes, lastPlayed: played.last,
-                                            trophies: panel.achievements.contains { $0.grade != nil } ? true : nil))
+                                            trophies: panel.achievements.contains { $0.grade != nil } ? true : nil, recent: panel.recentUnlocks))
             }
         }
         return counts

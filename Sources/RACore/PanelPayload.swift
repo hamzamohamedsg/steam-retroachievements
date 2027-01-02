@@ -100,6 +100,14 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var hidden: Bool? = nil
     }
 
+    /// A year of unlocks is more than Steam's own activity feed shows.
+    static func isRecent(_ date: Date?) -> Bool { date.map { $0.timeIntervalSinceNow > -365 * 86400 } ?? false }
+    /// Absent when there are none, so most rows of a sync stay small.
+    var recentUnlocks: [Row]? {
+        let rows = achievements.filter { $0.unlocked && Self.isRecent($0.unlockedAt.map { Date(timeIntervalSince1970: Double($0)) }) }
+        return rows.isEmpty ? nil : rows
+    }
+
     init(state: State, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {
         self.state = state; self.message = message; self.notice = notice; self.consoleId = consoleId
     }

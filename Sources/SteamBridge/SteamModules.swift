@@ -1,7 +1,7 @@
 import Foundation
 
 /// Steam's UI is a Vite bundle since client 1797451042 (2026-12-16): its modules can't be listed from a script the way webpack's could,
-/// and two objects `steam/inject.js` needs aren't exported at all. DevTools can see both (docs/steam-internals.md Q21).
+/// and some objects `steam/inject.js` needs aren't exported at all. DevTools can see both (docs/steam-internals.md Q21).
 extension SteamConnection {
     /// Loads Steam's own module objects into `window.__sra_modules` and returns a function from each module.
     /// The chunks are already running, so `import` only hands back what they export. The one with the most exports, Steam's app, comes first.
@@ -14,7 +14,7 @@ extension SteamConnection {
         })()
         """
 
-    /// Runs on a function's scope list: adds the achievements store and the overlay toolbar's table to the modules when they're in there, and returns which were.
+    /// Runs on a function's scope list: adds the achievements store, the overlay toolbar's table, React and its element factory to the modules when they're in there, and returns which were.
     nonisolated static let pickUnexported = """
         function () {
           const found = {};
@@ -27,6 +27,8 @@ extension SteamConnection {
                 if (!v || typeof v !== "object") continue;
                 if (typeof v.m_mapMyAchievements?.has === "function") found.store = v;  // MobX's descriptor cache has the key too, without a map
                 if (typeof v.Achievements?.buttonVisible === "function") found.toolbar = v;
+                if (typeof v.jsx === "function" && typeof v.jsxs === "function") found.jsx ??= v;
+                if (typeof v.createElement === "function" && typeof v.useState === "function") found.react ??= v;
               } catch (_) {}
             }
           }
@@ -42,7 +44,7 @@ extension SteamConnection {
             let list = try await remote("Runtime.evaluate", ["expression": Self.listModules, "awaitPromise": true, "objectGroup": group])["objectId"] as? String ?? ""
             let functions = try await call("Runtime.getProperties", ["objectId": list, "ownProperties": true])["result"] as? [[String: Any]] ?? []
             let ids = functions.filter { Int($0["name"] as? String ?? "") != nil }.compactMap { ($0["value"] as? [String: Any])?["objectId"] as? String }
-            var missing: Set = ["store", "toolbar"]
+            var missing: Set = ["store", "toolbar", "jsx", "react"]
             for id in ids where !missing.isEmpty {
                 let internals = try await call("Runtime.getProperties", ["objectId": id, "ownProperties": true])["internalProperties"] as? [[String: Any]] ?? []
                 guard let scopes = internals.first(where: { $0["name"] as? String == "[[Scopes]]" })?["value"] as? [String: Any],

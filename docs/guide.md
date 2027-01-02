@@ -5,6 +5,7 @@ The details behind the [README](../README.md).
 - [Features](#features)
 - [More about installing](#more-about-installing)
 - [Adding games to Steam](#adding-games-to-steam)
+- [Settings and storage in Big Picture](#settings-and-storage-in-big-picture)
 - [Community Achievements](#community-achievements)
 - [PlayStation 3 trophies (RPCS3)](#playstation-3-trophies-rpcs3)
 - [Recomp achievements (RecompLauncher)](#recomp-achievements-recomplauncher)
@@ -14,7 +15,7 @@ The details behind the [README](../README.md).
 
 ## Features
 
-- **Achievements on the game page**: your progress bar, your latest unlock, and rows of unlocked and locked icons with hover cards. Complete a set and it gets Steam's trophy: by the progress bar on the game page, on the achievements page and in the overlay. Sort the library by achievements and your games show their % complete and sort with the rest, trophy included. Big Picture keeps non-Steam games out of **All Games**; press **X** on its **Non-Steam** tab to show your RetroAchievements games there too. An **Achievements** stat sits in the play bar next to Play.
+- **Achievements on the game page**: your progress bar, your latest unlock, and rows of unlocked and locked icons with hover cards. Complete a set and it gets Steam's trophy: by the progress bar on the game page, on the achievements page and in the overlay. Sort the library by achievements and your games show their % complete and sort with the rest, trophy included. Big Picture keeps non-Steam games out of **All Games** and **Installed**; press **X** on its **Non-Steam** tab to show your RetroAchievements games in the first and every installed non-Steam game in the second. An **Achievements** stat sits in the play bar next to Play.
 - **Missable achievements and awards**: achievements you can permanently miss are marked **Missable** until you unlock them, and your award for the game (**Mastered**, **Completed**, **Beaten (Hardcore)** or **Beaten**) shows by your progress.
 - **Achievements page**: **View My Achievements** opens Steam's own achievements page with your RetroAchievements progress: unlock dates, points, global stats, filters, search and pinned achievements.
 - **Activity feed**: a feed like a Steam game's, day by day: your unlocks, leaderboard scores and awards, and news about the game (new achievement sets, achievements added later, its release). On the desktop you can also switch on players who just mastered it and the latest comments, and everywhere RetroAchievements' site news. Choose what shows under **Activity** in Settings, or with **Activity Settings** at the end of the feed, which works with a controller too.
@@ -54,6 +55,11 @@ You can add games any of these ways:
   - On Linux it finds emulators on your `PATH`, in `~/.local/bin`, `~/bin` and `/opt`, Flathub installs, and AppImages in `~/Applications` (where EmuDeck puts them), `~/AppImages`, `~/Downloads` or on the Desktop.
   - On Windows it looks in `Program Files`, `AppData`, your user folder, folders like `D:\Emulators`, `D:\Games\PCSX2` or `D:\PCSX2`, EmuDeck, RetroBat, LaunchBox, Scoop, Steam's own RetroArch, and on your `PATH`. The program can have any of its usual names (`pcsx2.exe`, `pcsx2-qtx64-avx2.exe`, …), and inside an `Emulators` folder its own folder can be called anything (`D:\Emulators\PS2`).
   - An emulator one of your Steam games already uses is found wherever it is. For any other place, or a program you renamed to something else, click **Locate…** next to the emulator in Settings.
+- **Add one game or program:** click **Add game…** in Add Games and pick any file: a ROM from anywhere on your computer, a PC game or an app.
+  - For a ROM, the app fills in the console, the emulator and RetroArch's core. Change any of them, or choose **Another program…** to open it with an emulator the app doesn't know.
+  - **Launch settings** shows the exact target, launch options and start folder Steam gets, and you can edit all three.
+  - The form tells you whether achievements can show. A program, or a game opened in a way the app doesn't recognize, becomes a regular non-Steam game without them.
+- **From Big Picture or Game Mode:** open **Settings > RetroAchievements > Add Games**, or press **X** on the library's **Non-Steam** tab. It does the same with a controller: scan, choose what to add, add one game by hand, and add or remove ROM folders. Press **X** on a game to change its name or emulator. Images are edited in the desktop window.
 - **Edit a game:** pick it in the list to see how it looks in Steam, then change its name or any image. **Wrong game?** looks for another match on SteamGridDB, **Use my own image…** takes a file of yours, and **Leave empty** keeps a place empty. Games already in Steam and the RetroAchievements games you don't have yet are in the same list, and **Get missing artwork for games in Steam** fills only what they don't have. **Remove from Steam** takes a game out of your library again; the ROM file and your RetroAchievements progress stay.
 - **Install button:** with **Show in library** set to **All RetroAchievements games** (in Add Games; it starts on **Installed only**), a game you've played but don't have in Steam shows an **Install** button. Click it and pick the ROM: the likely ones from your ROM folders come first, or use **Browse…** for any file. The app checks that it's the right game before adding it. If it isn't, you can still add it, but its achievements may not unlock.
   - In Big Picture and Game Mode you pick from the ROM folders only; **Browse…** needs the desktop library.
@@ -73,6 +79,26 @@ You can add games any of these ways:
   The emulator executable is inside its app, for example `/Applications/DuckStation.app/Contents/MacOS/DuckStation`.
 
 A shortcut with no ROM in its launch options just opens the emulator's menu, so it gets no panel.
+
+## Settings and storage in Big Picture
+
+**Settings > RetroAchievements** has the app's settings: your account, what shows on game pages, emulators and their folders, PlayStation 3, RecompLauncher and starting at login. The log, diagnostics and **Uninstall…** stay in the **RetroAchievements** dialog of Steam's desktop library.
+
+**Settings > Storage** lists the emulated games you have in Steam next to your Steam games, with the space they take: every disc and track of a game, or a PS3 game's whole folder.
+
+- Steam only shows drives that have a Steam library on them, so a game on any other drive isn't listed. Programs and PC games you added yourself aren't either.
+- **Uninstall** asks what you want. **Remove from Steam** keeps the files. **Delete the files too** shows each file first and moves them to the Trash (the Recycle Bin on Windows); the space is free once you empty it. If a drive has no Trash, the app asks again before it deletes anything for good.
+- In Game Mode (Steam Deck, Bazzite) nothing can empty the Trash, so **Delete the files too** asks one thing more: **Move to the Trash**, which frees the space once you empty it in desktop mode, or **Delete for good**, which frees it now.
+- Some files can't be deleted from here: games that are a folder of loose files, PS3 discs in a folder with other things in it, files another game in Steam uses too, and games RecompLauncher installed. The dialog says why.
+- Steam can't move these games to another drive. Move the files yourself and add the games again.
+
+**Your achievements in the Friends tab.** The **Friends** tab on Big Picture's home shows what you unlocked in RetroAchievements, PlayStation 3, Recomp and community games in the last year, in between your and your friends' Steam activity. Choose an achievement to open its game's achievements page.
+
+- Only you see them, on this device. Nothing is sent to Steam, so your friends don't see them in theirs.
+- Games you hid in Steam are left out.
+- It's on by default. Turn it off in **Settings > RetroAchievements > On the home page**, or in **RetroAchievements > Library** in the desktop library.
+
+If a Steam update changes the parts these pages are made of, they disappear until the app is updated; the desktop windows keep working.
 
 ## Community Achievements
 
